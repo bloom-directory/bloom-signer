@@ -534,6 +534,91 @@ fn signer_requests() -> Vec<BrokerSignerRequest> {
     let id = IdRequest { id: digest(46) };
     vec![
         BrokerSignerRequest::SystemHello(hello()),
+        BrokerSignerRequest::TravelerList(Empty {}),
+        BrokerSignerRequest::CardPrepare(CardPrepareRequest {
+            surface: legacy_local_surface(),
+            operation_id: operation(90),
+            effect: CardEffect::SaveTraveler {
+                traveler_id: token("wife"),
+                label: "Wife".into(),
+            },
+        }),
+        BrokerSignerRequest::CardPrepare(CardPrepareRequest {
+            surface: legacy_local_surface(),
+            operation_id: operation(91),
+            effect: CardEffect::DeleteTraveler {
+                traveler_id: token("wife"),
+            },
+        }),
+        BrokerSignerRequest::CardPrepare(CardPrepareRequest {
+            surface: legacy_local_surface(),
+            operation_id: operation(92),
+            effect: CardEffect::FillTraveler {
+                traveler_id: token("wife"),
+                scope: TravelerFillScope {
+                    origin: "https://airline.example".into(),
+                    frame_origins: vec!["https://airline.example".into()],
+                    document_binding: digest(90),
+                    fields: vec![TravelerField::GivenName, TravelerField::FamilyName],
+                },
+                recipient_key: Base64UrlBytes::from_bytes(&[8; 32]),
+            },
+        }),
+        BrokerSignerRequest::CardList(Empty {}),
+        BrokerSignerRequest::CardPrepare(CardPrepareRequest {
+            surface: legacy_local_surface(),
+            operation_id: operation(96),
+            effect: CardEffect::Add {
+                card_id: token("card-one"),
+                label: "Main card".into(),
+            },
+        }),
+        BrokerSignerRequest::CardPrepare(CardPrepareRequest {
+            surface: legacy_local_surface(),
+            operation_id: operation(97),
+            effect: CardEffect::Delete {
+                card_id: token("card-one"),
+            },
+        }),
+        BrokerSignerRequest::CardPrepare(CardPrepareRequest {
+            surface: legacy_local_surface(),
+            operation_id: operation(98),
+            effect: CardEffect::Checkout {
+                card_id: token("card-one"),
+                facts: CheckoutFacts {
+                    origin: "https://merchant.example".into(),
+                    payment_frame_origins: vec!["https://payments.example".into()],
+                    total_minor: 199,
+                    currency: "USD".into(),
+                    installments: 1,
+                    recurring: false,
+                    renewal_minor: None,
+                    renewal_period: None,
+                    renewal_starts_on: None,
+                },
+                recipient_key: Base64UrlBytes::from_bytes(&[99; 32]),
+                agent_description: "Digital item".into(),
+            },
+        }),
+        BrokerSignerRequest::CardComplete({
+            let mut c = custody_complete();
+            c.ceremony_kind = CeremonyKind::CardCheckout;
+            c
+        }),
+        BrokerSignerRequest::CardPrepare(CardPrepareRequest {
+            surface: legacy_local_surface(),
+            operation_id: operation(100),
+            effect: CardEffect::ManualCheckout {
+                card_id: Some(token("card-one")),
+                agent_description: "Manual view only".into(),
+            },
+        }),
+        BrokerSignerRequest::CardStatus(OperationRequest {
+            operation_id: operation(98),
+        }),
+        BrokerSignerRequest::CardCancel(OperationRequest {
+            operation_id: operation(98),
+        }),
         BrokerSignerRequest::SignerReadiness(Empty {}),
         BrokerSignerRequest::SignerCapabilities(Empty {}),
         BrokerSignerRequest::SurfaceStatus(Empty {}),
@@ -668,6 +753,55 @@ fn signer_responses() -> Vec<BrokerSignerResponse> {
     };
     vec![
         BrokerSignerResponse::SystemHello(hello()),
+        BrokerSignerResponse::TravelerList(vec![TravelerPublic {
+            traveler_id: Token::new("wife").unwrap(),
+            label: "Wife".into(),
+            fields: vec![TravelerField::GivenName, TravelerField::FamilyName],
+        }]),
+        BrokerSignerResponse::CardList(vec![CardPublic {
+            card_id: token("card-one"),
+            label: "Main card".into(),
+            brand: "Visa".into(),
+            last4: "4242".into(),
+        }]),
+        BrokerSignerResponse::CardPrepare({
+            let mut p = prepared_custody();
+            p.contribution.ceremony_kind = CeremonyKind::CardAdd;
+            p.contribution.wallet_id = None;
+            p.contribution.key_ref = None;
+            p
+        }),
+        BrokerSignerResponse::CardComplete({
+            let mut c = custody_result();
+            c.ceremony_kind = CeremonyKind::CardCheckout;
+            c.wallet_id = None;
+            c.public_key_refs = vec![];
+            c
+        }),
+        BrokerSignerResponse::CardStatus(CardOperationStatus {
+            operation_id: operation(98),
+            state: CardOperationState::Consumed,
+            receipt: None,
+            output_aad: None,
+        }),
+        BrokerSignerResponse::CardStatus(CardOperationStatus {
+            operation_id: operation(98),
+            state: CardOperationState::Succeeded,
+            receipt: Some(Box::new({
+                let mut c = custody_result();
+                c.ceremony_kind = CeremonyKind::CardCheckout;
+                c.wallet_id = None;
+                c.public_key_refs = vec![];
+                c
+            })),
+            output_aad: None,
+        }),
+        BrokerSignerResponse::CardCancel(CardOperationStatus {
+            operation_id: operation(98),
+            state: CardOperationState::Cancelled,
+            receipt: None,
+            output_aad: None,
+        }),
         BrokerSignerResponse::SignerReadiness(readiness()),
         BrokerSignerResponse::SignerCapabilities(capabilities()),
         BrokerSignerResponse::SurfaceStatus(surface_status()),
@@ -803,12 +937,12 @@ fn every_edge_request_and_response_variant_matches_frozen_v1_frames() {
     assert_wire_digest(
         "signer requests",
         signer_requests(),
-        "66a46d2c57484db3cb125b5b18b3c2c7e865bb4e61bc21aac90f0624978fb8c1",
+        "e3948c5f70a2c285e744b8af2d04a8ae135d8a477d802ebe7aabef25e7f8aa8f",
     );
     assert_wire_digest(
         "signer responses",
         signer_responses(),
-        "0a1bd63bf400d24923a1f6f0b5ce9a0e5de76a5b027293957e540d6b983fdd09",
+        "b5f51a34dd08bd5bdcb0919b7e1bcb1aae9e80e32e05019a7346bd326fa183c8",
     );
     assert_wire_digest(
         "control requests",
