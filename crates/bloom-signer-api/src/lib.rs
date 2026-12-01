@@ -14,11 +14,11 @@ mod error;
 mod methods;
 mod petal_key;
 mod policy;
+mod records;
 mod revocation;
 mod service;
 mod signing;
 mod surface;
-mod travelers;
 mod wallet_seed;
 mod webauthn;
 
@@ -32,11 +32,11 @@ pub use error::*;
 pub use methods::*;
 pub use petal_key::*;
 pub use policy::*;
+pub use records::*;
 pub use revocation::*;
 pub use service::*;
 pub use signing::*;
 pub use surface::*;
-pub use travelers::*;
 pub use wallet_seed::*;
 pub use webauthn::*;
 

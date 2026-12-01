@@ -128,7 +128,7 @@ impl SignerRpcService {
             self.clock.now_ms(false)?
         };
         match request {
-            Request::TravelerList(_) => Ok(Response::TravelerList(self.ceremony.traveler_list()?)),
+            Request::RecordList(_) => Ok(Response::RecordList(self.ceremony.record_list()?)),
             Request::CardList(_) => Ok(Response::CardList(self.ceremony.card_list()?)),
             Request::CardPrepare(request) => Ok(Response::CardPrepare(
                 self.ceremony.prepare_card(request, now_ms)?,

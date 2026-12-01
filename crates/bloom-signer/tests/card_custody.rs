@@ -9,80 +9,74 @@ use std::sync::Arc;
 use support::{VirtualAuthenticator, seal_hpke};
 const NOW: u64 = 1_760_000_000_000;
 
-fn traveler_input(auth: &VirtualAuthenticator, given: &str) -> serde_json::Value {
+fn person_input(auth: &VirtualAuthenticator, given: &str) -> serde_json::Value {
     let mut input = private(auth, false, false);
-    input["traveler"] = serde_json::json!({"given_name":given,"family_name":"SyntheticFamily",
+    input["record"] = serde_json::json!({"given_name":given,"family_name":"SyntheticFamily",
         "born_on":"1992-02-29","gender":"female","nationality":"CA","email":"fixture@example.com",
         "phone":"+12505550123","document_kind":"passport","document_number":"SYNTHETIC-DOC-123",
-        "document_country":"CA","document_expiry":"2030-12-31"});
+        "document_country":"CA","document_expiry":"2030-12-31",
+        "address_line1":"Synthetic Street 1","city":"Synthetic City","postal_code":"X1Y2Z3",
+        "country":"CA"});
     input
 }
 
-fn save_traveler(op: u8, id: &str, label: &str) -> CardPrepareRequest {
+fn login_input(auth: &VirtualAuthenticator) -> serde_json::Value {
+    let mut input = private(auth, false, false);
+    input["record"] =
+        serde_json::json!({"username":"fixture@example.com","password":"SyntheticPassword"});
+    input
+}
+
+fn save_record(op: u8, id: &str, label: &str) -> CardPrepareRequest {
     request(
         op,
-        CardEffect::SaveTraveler {
-            traveler_id: Token::new(id).unwrap(),
+        CardEffect::SaveRecord {
+            record_id: Token::new(id).unwrap(),
+            record_kind: RecordKind::Person,
             label: label.into(),
+            origin: None,
         },
     )
 }
 
-#[test]
-fn travelers_are_independent_encrypted_records_with_private_scoped_output() {
-    let root = tempfile::tempdir().unwrap();
-    let path = root.path().join("custody.sqlite3");
-    let cards = service();
-    cards.open_storage(&path).unwrap();
-    let auth = enroll(&cards);
-    for (op, id, label, name) in [
-        (2, "wife", "Wife", "SyntheticWife"),
-        (3, "self", "Me", "SyntheticSelf"),
-    ] {
-        let p = cards
-            .prepare(save_traveler(op, id, label), NOW + 2)
-            .unwrap();
-        let result = cards
-            .complete(
-                complete(&auth, &p, traveler_input(&auth, name), op.into()),
-                NOW + 3,
-            )
-            .unwrap();
-        assert!(result.encrypted_browser_result.is_none());
-    }
-    let public = serde_json::to_string(&cards.travelers().unwrap()).unwrap();
-    assert!(public.contains("Wife") && public.contains("Me"));
-    for secret in [
-        "SyntheticWife",
-        "SyntheticSelf",
-        "SyntheticFamily",
-        "1992-02-29",
-        "fixture@example.com",
-        "SYNTHETIC-DOC-123",
-    ] {
-        assert!(!public.contains(secret));
-        assert!(!String::from_utf8_lossy(&std::fs::read(&path).unwrap()).contains(secret));
-    }
-    let recipient = HpkeRecipient::generate();
-    let effect = CardEffect::FillTraveler {
-        traveler_id: Token::new("wife").unwrap(),
-        scope: TravelerFillScope {
-            origin: "https://airline.example".into(),
-            frame_origins: vec!["https://airline.example".into()],
+fn save_login(op: u8, id: &str, origin: &str) -> CardPrepareRequest {
+    request(
+        op,
+        CardEffect::SaveRecord {
+            record_id: Token::new(id).unwrap(),
+            record_kind: RecordKind::Login,
+            label: "Shop".into(),
+            origin: Some(origin.into()),
+        },
+    )
+}
+
+fn fill(
+    id: &str,
+    origin: &str,
+    fields: Vec<RecordField>,
+    recipient: &HpkeRecipient,
+    agent_visible: bool,
+) -> CardEffect {
+    CardEffect::FillRecord {
+        record_id: Token::new(id).unwrap(),
+        scope: FillScope {
+            origin: origin.into(),
+            frame_origins: vec![origin.into()],
             document_binding: Digest32::from_bytes([33; 32]),
-            fields: vec![TravelerField::GivenName, TravelerField::FamilyName],
+            fields,
         },
         recipient_key: recipient.public_key().clone(),
-    };
-    let p = cards.prepare(request(4, effect.clone()), NOW + 4).unwrap();
-    let mut changed = effect;
-    if let CardEffect::FillTraveler { scope, .. } = &mut changed {
-        scope.origin = "https://other.example".into();
+        agent_visible,
+        agent_description: "Shipping form".into(),
     }
-    assert!(cards.prepare(request(4, changed), NOW + 4).is_err());
-    let completed = complete(&auth, &p, private(&auth, false, false), 4);
-    let result = cards.complete(completed.clone(), NOW + 5).unwrap();
-    assert!(cards.complete(completed, NOW + 6).is_err());
+}
+
+fn open_release(
+    p: &SignerPreparedCustody,
+    result: &CustodyResult,
+    recipient: HpkeRecipient,
+) -> serde_json::Value {
     let aad = CustodyOutputHpkeAad {
         surface: p.contribution.surface.clone(),
         ceremony_id: p.contribution.ceremony_id.clone(),
@@ -108,20 +102,81 @@ fn travelers_are_independent_encrypted_records_with_private_scoped_output() {
             &aad.canonical_bytes().unwrap(),
         )
         .unwrap();
-    let fields: serde_json::Value = serde_json::from_slice(released.expose_to_backend()).unwrap();
+    serde_json::from_slice(released.expose_to_backend()).unwrap()
+}
+
+#[test]
+fn records_are_independent_encrypted_records_with_private_scoped_output() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("custody.sqlite3");
+    let cards = service();
+    cards.open_storage(&path).unwrap();
+    let auth = enroll(&cards);
+    for (op, id, label, name) in [
+        (2, "wife", "Wife", "SyntheticWife"),
+        (3, "self", "Me", "SyntheticSelf"),
+    ] {
+        let p = cards.prepare(save_record(op, id, label), NOW + 2).unwrap();
+        let result = cards
+            .complete(
+                complete(&auth, &p, person_input(&auth, name), op.into()),
+                NOW + 3,
+            )
+            .unwrap();
+        assert!(result.encrypted_browser_result.is_none());
+    }
+    let public = serde_json::to_string(&cards.records().unwrap()).unwrap();
+    assert!(public.contains("Wife") && public.contains("Me") && public.contains("postal_code"));
+    for secret in [
+        "SyntheticWife",
+        "SyntheticSelf",
+        "SyntheticFamily",
+        "1992-02-29",
+        "fixture@example.com",
+        "SYNTHETIC-DOC-123",
+        "Synthetic Street",
+        "X1Y2Z3",
+    ] {
+        assert!(!public.contains(secret));
+        assert!(!String::from_utf8_lossy(&std::fs::read(&path).unwrap()).contains(secret));
+    }
+    let recipient = HpkeRecipient::generate();
+    let fields = vec![
+        RecordField::GivenName,
+        RecordField::FamilyName,
+        RecordField::AddressLine1,
+        RecordField::PostalCode,
+        RecordField::Country,
+    ];
+    let effect = fill("wife", "https://shop.example", fields, &recipient, true);
+    let p = cards.prepare(request(4, effect.clone()), NOW + 4).unwrap();
+    let mut changed = effect;
+    if let CardEffect::FillRecord { scope, .. } = &mut changed {
+        scope.origin = "https://other.example".into();
+    }
+    assert!(cards.prepare(request(4, changed), NOW + 4).is_err());
+    let completed = complete(&auth, &p, private(&auth, false, false), 4);
+    let result = cards.complete(completed.clone(), NOW + 5).unwrap();
+    assert!(cards.complete(completed, NOW + 6).is_err());
     assert_eq!(
-        fields,
-        serde_json::json!({"given_name":"SyntheticWife","family_name":"SyntheticFamily"})
+        open_release(&p, &result, recipient),
+        serde_json::json!({"given_name":"SyntheticWife","family_name":"SyntheticFamily",
+            "address_line1":"Synthetic Street 1","postal_code":"X1Y2Z3","country":"CA"})
     );
+    // A fill is returned once; the retained receipt holds no release.
+    let status = cards
+        .status(&p.contribution.custody_operation_id, NOW + 6)
+        .unwrap();
+    assert!(status.receipt.unwrap().encrypted_browser_result.is_none());
     let reopened = service();
     reopened.open_storage(&path).unwrap();
-    assert_eq!(reopened.travelers().unwrap().len(), 2);
+    assert_eq!(reopened.records().unwrap().len(), 2);
     let p = reopened
         .prepare(
             request(
                 5,
-                CardEffect::DeleteTraveler {
-                    traveler_id: Token::new("wife").unwrap(),
+                CardEffect::DeleteRecord {
+                    record_id: Token::new("wife").unwrap(),
                 },
             ),
             NOW + 7,
@@ -133,31 +188,180 @@ fn travelers_are_independent_encrypted_records_with_private_scoped_output() {
             NOW + 8,
         )
         .unwrap();
-    assert_eq!(
-        reopened.travelers().unwrap()[0].traveler_id.as_str(),
-        "self"
-    );
+    assert_eq!(reopened.records().unwrap()[0].record_id.as_str(), "self");
     assert_eq!(reopened.list().unwrap().len(), 1);
 }
 
 #[test]
-fn travelers_can_enroll_without_a_card_and_reject_mixed_or_invalid_input() {
+fn document_fields_are_never_released_to_the_agent() {
     let cards = service();
-    let auth = VirtualAuthenticator::generate();
+    let auth = enroll(&cards);
     let p = cards
-        .prepare(save_traveler(1, "wife", "Wife"), NOW)
+        .prepare(save_record(2, "self", "Me"), NOW + 2)
         .unwrap();
     cards
+        .complete(complete(&auth, &p, person_input(&auth, "Me"), 2), NOW + 3)
+        .unwrap();
+    let recipient = HpkeRecipient::generate();
+    let passport = vec![RecordField::GivenName, RecordField::DocumentNumber];
+    let refused = cards
+        .prepare(
+            request(
+                3,
+                fill(
+                    "self",
+                    "https://airline.example",
+                    passport.clone(),
+                    &recipient,
+                    true,
+                ),
+            ),
+            NOW + 4,
+        )
+        .unwrap_err();
+    assert_eq!(refused.message, "this record cannot be shown to the agent");
+    // The private view may still fill them.
+    assert!(
+        cards
+            .prepare(
+                request(
+                    4,
+                    fill(
+                        "self",
+                        "https://airline.example",
+                        passport,
+                        &recipient,
+                        false
+                    )
+                ),
+                NOW + 4,
+            )
+            .is_ok()
+    );
+}
+
+#[test]
+fn a_login_is_released_only_to_its_site_and_never_to_the_agent() {
+    let cards = service();
+    let auth = enroll(&cards);
+    let p = cards
+        .prepare(save_login(2, "shop", "https://shop.example"), NOW + 2)
+        .unwrap();
+    cards
+        .complete(complete(&auth, &p, login_input(&auth), 2), NOW + 3)
+        .unwrap();
+    let public = serde_json::to_string(&cards.records().unwrap()).unwrap();
+    assert!(public.contains("https://shop.example"));
+    assert!(!public.contains("SyntheticPassword") && !public.contains("fixture@example.com"));
+    let recipient = HpkeRecipient::generate();
+    let both = vec![RecordField::Username, RecordField::Password];
+    let elsewhere = cards
+        .prepare(
+            request(
+                3,
+                fill(
+                    "shop",
+                    "https://evil.example",
+                    both.clone(),
+                    &recipient,
+                    false,
+                ),
+            ),
+            NOW + 4,
+        )
+        .unwrap_err();
+    assert_eq!(elsewhere.message, "record is saved for another site");
+    let shown = cards
+        .prepare(
+            request(
+                3,
+                fill(
+                    "shop",
+                    "https://shop.example",
+                    both.clone(),
+                    &recipient,
+                    true,
+                ),
+            ),
+            NOW + 4,
+        )
+        .unwrap_err();
+    assert_eq!(shown.message, "this record cannot be shown to the agent");
+    let p = cards
+        .prepare(
+            request(
+                3,
+                fill("shop", "https://shop.example", both, &recipient, false),
+            ),
+            NOW + 4,
+        )
+        .unwrap();
+    let result = cards
         .complete(
-            complete(&auth, &p, traveler_input(&auth, "SyntheticWife"), 1),
+            complete(&auth, &p, private(&auth, false, false), 3),
+            NOW + 5,
+        )
+        .unwrap();
+    assert_eq!(
+        open_release(&p, &result, recipient),
+        serde_json::json!({"username":"fixture@example.com","password":"SyntheticPassword"})
+    );
+    let status = cards
+        .status(&p.contribution.custody_operation_id, NOW + 6)
+        .unwrap();
+    assert!(status.receipt.unwrap().encrypted_browser_result.is_none());
+}
+
+#[test]
+fn a_login_needs_an_origin_and_a_person_has_none() {
+    let mut login = save_login(2, "shop", "https://shop.example");
+    if let CardEffect::SaveRecord { origin, .. } = &mut login.effect {
+        *origin = None;
+    }
+    assert!(login.digest().is_err());
+    let mut person = save_record(2, "self", "Me");
+    if let CardEffect::SaveRecord { origin, .. } = &mut person.effect {
+        *origin = Some("https://shop.example".into());
+    }
+    assert!(person.digest().is_err());
+    // A login record cannot carry person fields, nor a person a password.
+    let cards = service();
+    let auth = enroll(&cards);
+    let p = cards
+        .prepare(save_login(3, "shop", "https://shop.example"), NOW + 2)
+        .unwrap();
+    assert!(
+        cards
+            .complete(complete(&auth, &p, person_input(&auth, "Me"), 3), NOW + 3)
+            .is_err()
+    );
+    let p = cards
+        .prepare(save_record(4, "self", "Me"), NOW + 4)
+        .unwrap();
+    assert!(
+        cards
+            .complete(complete(&auth, &p, login_input(&auth), 4), NOW + 5)
+            .is_err()
+    );
+    assert!(cards.records().unwrap().is_empty());
+}
+
+#[test]
+fn records_can_enroll_without_a_card_and_reject_mixed_or_invalid_input() {
+    let cards = service();
+    let auth = VirtualAuthenticator::generate();
+    let p = cards.prepare(save_record(1, "wife", "Wife"), NOW).unwrap();
+    cards
+        .complete(
+            complete(&auth, &p, person_input(&auth, "SyntheticWife"), 1),
             NOW + 1,
         )
         .unwrap();
     assert!(cards.list().unwrap().is_empty());
     let p = cards
-        .prepare(save_traveler(2, "wife", "Wife"), NOW + 2)
+        .prepare(save_record(2, "wife", "Wife"), NOW + 2)
         .unwrap();
-    let mut input = traveler_input(&auth, "Replacement");
+    let mut input = person_input(&auth, "Replacement");
     input["cvc"] = serde_json::json!("123");
     assert!(
         cards
@@ -165,23 +369,23 @@ fn travelers_can_enroll_without_a_card_and_reject_mixed_or_invalid_input() {
             .is_err()
     );
     let p = cards
-        .prepare(save_traveler(3, "wife", "Wife"), NOW + 4)
+        .prepare(save_record(3, "wife", "Wife"), NOW + 4)
         .unwrap();
-    let mut input = traveler_input(&auth, "Replacement");
-    input["traveler"]["born_on"] = serde_json::json!("1993-02-29");
+    let mut input = person_input(&auth, "Replacement");
+    input["record"]["born_on"] = serde_json::json!("1993-02-29");
     assert!(
         cards
             .complete(complete(&auth, &p, input, 3), NOW + 5)
             .is_err()
     );
-    assert_eq!(cards.travelers().unwrap().len(), 1);
+    assert_eq!(cards.records().unwrap().len(), 1);
     let p = cards
-        .prepare(save_traveler(4, "self", "Me"), NOW + 6)
+        .prepare(save_record(4, "self", "Me"), NOW + 6)
         .unwrap();
     assert!(
         cards
             .complete(
-                complete(&auth, &p, traveler_input(&auth, "Late"), 4),
+                complete(&auth, &p, person_input(&auth, "Late"), 4),
                 NOW + 900_007
             )
             .is_err()
@@ -240,18 +444,18 @@ fn custody_reservation_prevents_replacing_reviewed_records() {
     assert!(cards.prepare(add(3, "card-one"), NOW + 3).is_err());
     assert!(
         cards
-            .prepare(save_traveler(3, "wife", "Wife"), NOW + 3)
+            .prepare(save_record(3, "wife", "Wife"), NOW + 3)
             .is_err()
     );
     cards
         .cancel(&p.contribution.custody_operation_id, NOW + 4)
         .unwrap();
     let p = cards
-        .prepare(save_traveler(3, "wife", "Wife"), NOW + 5)
+        .prepare(save_record(3, "wife", "Wife"), NOW + 5)
         .unwrap();
     cards
         .complete(
-            complete(&auth, &p, traveler_input(&auth, "Original"), 3),
+            complete(&auth, &p, person_input(&auth, "Original"), 3),
             NOW + 6,
         )
         .unwrap();
@@ -259,21 +463,18 @@ fn custody_reservation_prevents_replacing_reviewed_records() {
     for (op, effect) in [
         (
             4,
-            CardEffect::FillTraveler {
-                traveler_id: Token::new("wife").unwrap(),
-                scope: TravelerFillScope {
-                    origin: "https://airline.example".into(),
-                    frame_origins: vec!["https://airline.example".into()],
-                    document_binding: Digest32::from_bytes([33; 32]),
-                    fields: vec![TravelerField::GivenName],
-                },
-                recipient_key: recipient.public_key().clone(),
-            },
+            fill(
+                "wife",
+                "https://airline.example",
+                vec![RecordField::GivenName],
+                &recipient,
+                true,
+            ),
         ),
         (
             5,
-            CardEffect::DeleteTraveler {
-                traveler_id: Token::new("wife").unwrap(),
+            CardEffect::DeleteRecord {
+                record_id: Token::new("wife").unwrap(),
             },
         ),
         (
@@ -288,7 +489,7 @@ fn custody_reservation_prevents_replacing_reviewed_records() {
         assert_eq!(cards.prepare(request, NOW + 8).unwrap(), prepared);
         assert!(
             cards
-                .prepare(save_traveler(7, "wife", "Replacement"), NOW + 8)
+                .prepare(save_record(7, "wife", "Replacement"), NOW + 8)
                 .is_err()
         );
         assert!(cards.prepare(add(8, "card-one"), NOW + 8).is_err());
@@ -340,7 +541,7 @@ fn first_cardless_approval_enrolls_without_storing_a_card() {
             .unwrap();
         assert!(receipt.encrypted_browser_result.is_none());
         assert!(cards.list().unwrap().is_empty());
-        assert!(cards.travelers().unwrap().is_empty());
+        assert!(cards.records().unwrap().is_empty());
         assert!(
             cards
                 .prepare(add(2, "later-card"), NOW + 2)
@@ -1036,15 +1237,15 @@ fn adding_under_an_existing_id_replaces_that_card() {
     );
 }
 #[test]
-fn twelve_travelers_fit_and_replacing_at_the_cap_is_allowed() {
+fn sixty_four_records_fit_and_replacing_at_the_cap_is_allowed() {
     let s = service();
     let auth = enroll(&s);
     let mut count = 1;
     let mut save = |op: u8, id: &str| {
-        let p = s.prepare(save_traveler(op, id, id), NOW + 2).unwrap();
+        let p = s.prepare(save_record(op, id, id), NOW + 2).unwrap();
         count += 1;
         let result = s.complete(
-            complete(&auth, &p, traveler_input(&auth, "Synthetic"), count),
+            complete(&auth, &p, person_input(&auth, "Synthetic"), count),
             NOW + 3,
         );
         if result.is_err() {
@@ -1053,12 +1254,12 @@ fn twelve_travelers_fit_and_replacing_at_the_cap_is_allowed() {
         }
         result.is_ok()
     };
-    for n in 0..12u8 {
-        assert!(save(10 + n, &format!("traveler-{n}")), "traveler {n}");
+    for n in 0..64u8 {
+        assert!(save(10 + n, &format!("record-{n}")), "record {n}");
     }
-    assert!(!save(30, "traveler-12"));
-    assert!(save(31, "traveler-0"));
-    assert_eq!(s.travelers().unwrap().len(), 12);
+    assert!(!save(80, "record-64"));
+    assert!(save(81, "record-0"));
+    assert_eq!(s.records().unwrap().len(), 64);
 }
 #[test]
 fn checkout_cvc_length_follows_the_saved_card_brand() {
