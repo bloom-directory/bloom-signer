@@ -245,7 +245,7 @@ impl CardEffect {
                     crate::RecordKind::Login => {
                         origin.as_deref().is_some_and(crate::is_https_origin)
                     }
-                    crate::RecordKind::Person => origin.is_none(),
+                    crate::RecordKind::Person | crate::RecordKind::Item => origin.is_none(),
                 };
                 if label.is_empty()
                     || label.len() > 64

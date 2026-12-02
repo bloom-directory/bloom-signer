@@ -253,6 +253,68 @@ fn only_the_document_number_is_released_to_the_agent_page() {
 }
 
 #[test]
+fn an_item_holds_one_value_long_enough_to_hide() {
+    let cards = service();
+    let auth = enroll(&cards);
+    let item = |op, id: &str| {
+        request(
+            op,
+            CardEffect::SaveRecord {
+                record_id: Token::new(id).unwrap(),
+                record_kind: RecordKind::Item,
+                label: "Tax ID".into(),
+                origin: None,
+            },
+        )
+    };
+    let input = |value: serde_json::Value| {
+        let mut input = private(&auth, false, false);
+        input["record"] = value;
+        input
+    };
+    for (op, refused) in [
+        (2, serde_json::json!({"value":"12345"})),
+        (
+            3,
+            serde_json::json!({"value":"20304050","given_name":"Ana"}),
+        ),
+        (
+            4,
+            serde_json::json!({"given_name":"Ana","family_name":"Ruiz"}),
+        ),
+    ] {
+        let p = cards.prepare(item(op, "tax"), NOW + 2).unwrap();
+        cards
+            .complete(complete(&auth, &p, input(refused), op.into()), NOW + 3)
+            .unwrap_err();
+        let _ = cards.cancel(&p.contribution.custody_operation_id, NOW + 3);
+    }
+    let p = cards.prepare(item(5, "tax"), NOW + 2).unwrap();
+    cards
+        .complete(
+            complete(&auth, &p, input(serde_json::json!({"value":"20304050"})), 5),
+            NOW + 3,
+        )
+        .unwrap();
+    let public = cards.records().unwrap();
+    assert_eq!(
+        (public[0].kind, public[0].fields.as_slice()),
+        (RecordKind::Item, [RecordField::Value].as_slice())
+    );
+    assert!(!serde_json::to_string(&public).unwrap().contains("20304050"));
+    // The agent's page may take it: Checkout hides it there.
+    let recipient = HpkeRecipient::generate();
+    let shown = fill(
+        "tax",
+        "https://shop.example",
+        vec![RecordField::Value],
+        &recipient,
+        true,
+    );
+    cards.prepare(request(6, shown), NOW + 4).unwrap();
+}
+
+#[test]
 fn a_login_is_released_only_to_its_site_and_never_to_the_agent() {
     let cards = service();
     let auth = enroll(&cards);

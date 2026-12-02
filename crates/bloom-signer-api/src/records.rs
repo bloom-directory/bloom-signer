@@ -26,6 +26,8 @@ pub enum RecordField {
     Country,
     Username,
     Password,
+    /// The one value of an item.
+    Value,
 }
 
 impl RecordField {
@@ -50,14 +52,18 @@ pub enum RecordKind {
     Person,
     /// A username and password for one site.
     Login,
+    /// One named value the person chose to keep, such as a tax ID. Checkout
+    /// hides it from the agent wherever it types it.
+    Item,
 }
 
 impl RecordKind {
     pub fn allows(self, field: RecordField) -> bool {
         use RecordField::*;
         match self {
-            Self::Person => !matches!(field, Username | Password),
+            Self::Person => !matches!(field, Username | Password | Value),
             Self::Login => matches!(field, Username | Password),
+            Self::Item => field == Value,
         }
     }
 }

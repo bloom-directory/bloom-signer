@@ -31,6 +31,7 @@ impl RecordDetails {
         let required: &[RecordField] = match kind {
             RecordKind::Person => &[GivenName, FamilyName],
             RecordKind::Login => &[Username, Password],
+            RecordKind::Item => &[Value],
         };
         if required.iter().any(|f| !has(*f))
             || self.0.iter().any(|(field, value)| {
@@ -53,6 +54,8 @@ impl RecordDetails {
             || (has(AddressLine2) && !has(AddressLine1))
             || !check(Email, |s| s.contains('@'))
             || !check(Phone, |s| s.len() <= 48)
+            // Checkout cannot hide a shorter value from the agent.
+            || !check(Value, |s| s.chars().count() >= 6)
         {
             return Err(ProtocolError::new(
                 ProtocolErrorCode::MalformedFrame,
