@@ -193,7 +193,7 @@ fn records_are_independent_encrypted_records_with_private_scoped_output() {
 }
 
 #[test]
-fn document_fields_are_never_released_to_the_agent() {
+fn only_the_document_number_is_released_to_the_agent_page() {
     let cards = service();
     let auth = enroll(&cards);
     let p = cards
@@ -203,7 +203,7 @@ fn document_fields_are_never_released_to_the_agent() {
         .complete(complete(&auth, &p, person_input(&auth, "Me"), 2), NOW + 3)
         .unwrap();
     let recipient = HpkeRecipient::generate();
-    let passport = vec![RecordField::GivenName, RecordField::DocumentNumber];
+    let passport = vec![RecordField::GivenName, RecordField::DocumentExpiry];
     let refused = cards
         .prepare(
             request(
@@ -221,23 +221,35 @@ fn document_fields_are_never_released_to_the_agent() {
         .unwrap_err();
     assert_eq!(refused.message, "this record cannot be shown to the agent");
     // The private view may still fill them.
-    assert!(
-        cards
-            .prepare(
-                request(
-                    4,
-                    fill(
-                        "self",
-                        "https://airline.example",
-                        passport,
-                        &recipient,
-                        false
-                    )
+    let private_fill = cards
+        .prepare(
+            request(
+                4,
+                fill(
+                    "self",
+                    "https://airline.example",
+                    passport,
+                    &recipient,
+                    false,
                 ),
-                NOW + 4,
-            )
-            .is_ok()
-    );
+            ),
+            NOW + 4,
+        )
+        .unwrap();
+    cards
+        .cancel(&private_fill.contribution.custody_operation_id, NOW + 4)
+        .unwrap();
+    // Checkout hides a document number, so the agent's page may take it.
+    let number = vec![RecordField::GivenName, RecordField::DocumentNumber];
+    cards
+        .prepare(
+            request(
+                5,
+                fill("self", "https://shop.example", number, &recipient, true),
+            ),
+            NOW + 4,
+        )
+        .unwrap();
 }
 
 #[test]

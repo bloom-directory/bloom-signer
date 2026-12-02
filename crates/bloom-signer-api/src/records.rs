@@ -29,7 +29,9 @@ pub enum RecordField {
 }
 
 impl RecordField {
-    /// Identity-document fields. They are released only into the private view.
+    /// Identity-document fields. Only the document number may be typed on a
+    /// page the agent reads, where Checkout hides it; the rest are released
+    /// only into the private view.
     pub fn is_document(self) -> bool {
         matches!(
             self,
