@@ -125,7 +125,7 @@ struct PrivateInput {
     #[serde(default)]
     cvc: Option<Zeroizing<String>>,
     #[serde(default)]
-    traveler: Option<crate::travelers::TravelerDetails>,
+    record: Option<crate::records::RecordDetails>,
 }
 #[derive(Serialize)]
 struct Release<'a> {
@@ -207,8 +207,8 @@ pub struct CardCeremonies {
     audit: Option<Arc<crate::engine::SignerEngine>>,
 }
 
-/// Retention for public receipts and encrypted traveler output. Checkout
-/// receipts never retain the card/CVC envelope.
+/// Retention for public receipts. Checkout and record fill receipts never
+/// retain their encrypted release.
 const RESULT_REPLAY_MS: u64 = 3_600_000;
 
 /// Bind both private release kinds to the same operation and contribution.
@@ -239,7 +239,7 @@ fn initialize(db: Connection) -> Result<State, ProtocolError> {
     db.execute_batch("PRAGMA synchronous=FULL; PRAGMA journal_mode=DELETE; PRAGMA secure_delete=ON;
       CREATE TABLE IF NOT EXISTS container (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS cards (id TEXT PRIMARY KEY, public TEXT NOT NULL, encrypted TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS travelers (id TEXT PRIMARY KEY, public TEXT NOT NULL, encrypted TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS records (id TEXT PRIMARY KEY, public TEXT NOT NULL, encrypted TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS operations (id TEXT PRIMARY KEY, digest TEXT NOT NULL, state TEXT NOT NULL);").map_err(storage)?;
     // Completed results are kept briefly for replay after a lost response.
     let has_result: bool = db
@@ -257,10 +257,8 @@ fn initialize(db: Connection) -> Result<State, ProtocolError> {
         )
         .map_err(storage)?;
     }
-    // Older candidates persisted card/CVC envelopes without recording the
-    // release kind. Retire all encrypted replay on restart rather than
-    // treating an old card envelope as a recoverable traveler release.
-    // Terminal states and non-secret receipts remain available.
+    // Older candidates persisted encrypted releases. Retire all encrypted
+    // replay on restart. Terminal states and non-secret receipts remain.
     db.execute_batch(
         "UPDATE operations SET result=NULL, output_aad=NULL
          WHERE json_type(result, '$.encrypted_browser_result')='object';",
@@ -316,9 +314,48 @@ fn wrap_key(
 fn card_aad(container_id: &Digest32, card_id: &Token) -> Result<Vec<u8>, ProtocolError> {
     serde_jcs::to_vec(&("bloom-card-record/v1", container_id, card_id)).map_err(malformed)
 }
-fn traveler_aad(container_id: &Digest32, traveler_id: &Token) -> Result<Vec<u8>, ProtocolError> {
-    serde_jcs::to_vec(&("bloom-traveler-record/v1", container_id, traveler_id)).map_err(malformed)
+fn record_aad(container_id: &Digest32, record_id: &Token) -> Result<Vec<u8>, ProtocolError> {
+    serde_jcs::to_vec(&("bloom-record/v1", container_id, record_id)).map_err(malformed)
 }
+/// Where and to whom a saved record may be released.
+fn check_fill(
+    public: &RecordPublic,
+    scope: &FillScope,
+    agent_visible: bool,
+) -> Result<(), ProtocolError> {
+    if public
+        .origin
+        .as_ref()
+        .is_some_and(|origin| *origin != scope.origin)
+    {
+        return Err(error(
+            ProtocolErrorCode::BackendInvalidRequest,
+            "record is saved for another site",
+        ));
+    }
+    // Checkout hides a document number from the agent after typing it. The
+    // other document fields are too short to hide, so they stay private.
+    if agent_visible
+        && (public.kind == RecordKind::Login
+            || scope
+                .fields
+                .iter()
+                .any(|f| f.is_document() && *f != RecordField::DocumentNumber))
+    {
+        return Err(error(
+            ProtocolErrorCode::BackendInvalidRequest,
+            "this record cannot be shown to the agent",
+        ));
+    }
+    if scope.fields.iter().any(|f| !public.fields.contains(f)) {
+        return Err(error(
+            ProtocolErrorCode::BackendInvalidRequest,
+            "requested record field is missing",
+        ));
+    }
+    Ok(())
+}
+
 impl CardCeremonies {
     pub fn new(key: SigningKey, key_id: Token, origin: String) -> Result<Self, ProtocolError> {
         Ok(Self {
@@ -391,11 +428,11 @@ impl CardCeremonies {
         rows.map(|s| serde_json::from_str(&s.map_err(storage)?).map_err(malformed))
             .collect()
     }
-    pub fn travelers(&self) -> Result<Vec<TravelerPublic>, ProtocolError> {
+    pub fn records(&self) -> Result<Vec<RecordPublic>, ProtocolError> {
         let state = self.state.lock();
         let mut stmt = state
             .db
-            .prepare("SELECT public FROM travelers ORDER BY id")
+            .prepare("SELECT public FROM records ORDER BY id")
             .map_err(storage)?;
         stmt.query_map([], |r| r.get::<_, String>(0))
             .map_err(storage)?
@@ -581,7 +618,7 @@ impl CardCeremonies {
         if !state.pending.is_empty() {
             return Err(error(
                 ProtocolErrorCode::OperationIdConflict,
-                "finish or cancel the active card or traveler approval first",
+                "finish or cancel the active card or record approval first",
             ));
         }
         let existing = container(&state.db)?;
@@ -589,7 +626,7 @@ impl CardCeremonies {
             && !matches!(
                 request.effect,
                 CardEffect::Add { .. }
-                    | CardEffect::SaveTraveler { .. }
+                    | CardEffect::SaveRecord { .. }
                     | CardEffect::ManualCheckout { card_id: None, .. }
                     | CardEffect::SiteCheckout { .. }
             )
@@ -610,22 +647,27 @@ impl CardCeremonies {
                 .map_err(storage)?,
             None => true,
         };
-        if let CardEffect::FillTraveler { traveler_id, .. }
-        | CardEffect::DeleteTraveler { traveler_id } = &request.effect
+        if let CardEffect::FillRecord { record_id, .. } | CardEffect::DeleteRecord { record_id } =
+            &request.effect
         {
-            let present: bool = state
+            let public: String = state
                 .db
                 .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM travelers WHERE id=?1)",
-                    [traveler_id.as_str()],
+                    "SELECT public FROM records WHERE id=?1",
+                    [record_id.as_str()],
                     |r| r.get(0),
                 )
-                .map_err(storage)?;
-            if !present {
-                return Err(error(
-                    ProtocolErrorCode::ApprovalNotFound,
-                    "traveler not found",
-                ));
+                .optional()
+                .map_err(storage)?
+                .ok_or_else(|| error(ProtocolErrorCode::ApprovalNotFound, "record not found"))?;
+            let public: RecordPublic = serde_json::from_str(&public).map_err(malformed)?;
+            if let CardEffect::FillRecord {
+                scope,
+                agent_visible,
+                ..
+            } = &request.effect
+            {
+                check_fill(&public, scope, *agent_visible)?;
             }
         }
         // Adding under an existing ID replaces that card; nothing else may
@@ -648,23 +690,16 @@ impl CardCeremonies {
             review_manifest_digest: digest.clone(),
             wallet_id: None,
             key_ref: None,
-            expected_input_class: Token::new(
-                if matches!(
-                    request.effect,
-                    CardEffect::SaveTraveler { .. }
-                        | CardEffect::DeleteTraveler { .. }
-                        | CardEffect::FillTraveler { .. }
-                ) {
-                    "traveler-input-v1"
-                } else {
-                    "card-input-v1"
-                },
-            )?,
+            expected_input_class: Token::new(if request.effect.record_id().is_some() {
+                "record-input-v1"
+            } else {
+                "card-input-v1"
+            })?,
             required_user_verification: true,
             hpke_recipient_key: recipient.public_key().clone(),
             browser_output_recipient_key: match &request.effect {
                 CardEffect::Checkout { recipient_key, .. }
-                | CardEffect::FillTraveler { recipient_key, .. } => Some(recipient_key.clone()),
+                | CardEffect::FillRecord { recipient_key, .. } => Some(recipient_key.clone()),
                 _ => None,
             },
             petal_key_scope: None,
@@ -949,24 +984,20 @@ impl CardCeremonies {
         )?;
         let input: PrivateInput =
             serde_json::from_slice(secret.expose_to_backend()).map_err(malformed)?;
-        if !matches!(pending.request.effect, CardEffect::SaveTraveler { .. })
-            && input.traveler.is_some()
+        if !matches!(pending.request.effect, CardEffect::SaveRecord { .. })
+            && input.record.is_some()
         {
             return Err(error(
                 ProtocolErrorCode::MalformedFrame,
-                "unexpected private traveler input",
+                "unexpected private record input",
             ));
         }
-        if matches!(
-            pending.request.effect,
-            CardEffect::SaveTraveler { .. }
-                | CardEffect::DeleteTraveler { .. }
-                | CardEffect::FillTraveler { .. }
-        ) && (input.card.is_some() || input.cvc.is_some())
+        if pending.request.effect.record_id().is_some()
+            && (input.card.is_some() || input.cvc.is_some())
         {
             return Err(error(
                 ProtocolErrorCode::MalformedFrame,
-                "traveler ceremony cannot accept card input",
+                "record ceremony cannot accept card input",
             ));
         }
         let prf = SecretBytes::new(
@@ -996,84 +1027,89 @@ impl CardCeremonies {
         let mut output = None;
         let tx = state.db.transaction().map_err(storage)?;
         match &pending.request.effect {
-            CardEffect::SaveTraveler { traveler_id, label } => {
-                let traveler = input.traveler.as_ref().ok_or_else(|| {
-                    error(
-                        ProtocolErrorCode::MalformedFrame,
-                        "traveler details required",
-                    )
+            CardEffect::SaveRecord {
+                record_id,
+                record_kind: kind,
+                label,
+                origin,
+            } => {
+                let record = input.record.as_ref().ok_or_else(|| {
+                    error(ProtocolErrorCode::MalformedFrame, "record details required")
                 })?;
-                traveler.validate()?;
+                record.validate(*kind)?;
                 let count: u32 = tx
                     .query_row(
-                        "SELECT COUNT(*) FROM travelers WHERE id<>?1",
-                        [traveler_id.as_str()],
+                        "SELECT COUNT(*) FROM records WHERE id<>?1",
+                        [record_id.as_str()],
                         |r| r.get(0),
                     )
                     .map_err(storage)?;
-                if count >= 12 {
+                if count >= 64 {
                     return Err(error(
                         ProtocolErrorCode::BackendInvalidRequest,
-                        "traveler limit reached",
+                        "record limit reached",
                     ));
                 }
-                let public = TravelerPublic {
-                    traveler_id: traveler_id.clone(),
+                let public = RecordPublic {
+                    record_id: record_id.clone(),
+                    kind: *kind,
                     label: label.clone(),
-                    fields: traveler.fields(),
+                    origin: origin.clone(),
+                    fields: record.fields(),
                 };
-                let plaintext = Zeroizing::new(serde_json::to_vec(traveler).map_err(malformed)?);
-                let encrypted =
-                    encrypt(&key, &plaintext, &traveler_aad(&container_id, traveler_id)?)?;
+                let plaintext = Zeroizing::new(serde_json::to_vec(record).map_err(malformed)?);
+                let encrypted = encrypt(&key, &plaintext, &record_aad(&container_id, record_id)?)?;
                 tx.execute(
-                    "INSERT OR REPLACE INTO travelers VALUES (?1,?2,?3)",
-                    params![traveler_id.as_str(), json(&public)?, json(&encrypted)?],
+                    "INSERT OR REPLACE INTO records VALUES (?1,?2,?3)",
+                    params![record_id.as_str(), json(&public)?, json(&encrypted)?],
                 )
                 .map_err(storage)?;
             }
-            CardEffect::DeleteTraveler { traveler_id } => {
+            CardEffect::DeleteRecord { record_id } => {
                 if tx
-                    .execute("DELETE FROM travelers WHERE id=?1", [traveler_id.as_str()])
+                    .execute("DELETE FROM records WHERE id=?1", [record_id.as_str()])
                     .map_err(storage)?
                     != 1
                 {
                     return Err(error(
                         ProtocolErrorCode::ApprovalNotFound,
-                        "traveler not found",
+                        "record not found",
                     ));
                 }
             }
-            CardEffect::FillTraveler {
-                traveler_id,
+            CardEffect::FillRecord {
+                record_id,
                 scope,
                 recipient_key,
+                ..
             } => {
-                let raw: String = tx
+                let (public, raw): (String, String) = tx
                     .query_row(
-                        "SELECT encrypted FROM travelers WHERE id=?1",
-                        [traveler_id.as_str()],
-                        |r| r.get(0),
+                        "SELECT public, encrypted FROM records WHERE id=?1",
+                        [record_id.as_str()],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
                     )
                     .optional()
                     .map_err(storage)?
                     .ok_or_else(|| {
-                        error(ProtocolErrorCode::ApprovalNotFound, "traveler not found")
+                        error(ProtocolErrorCode::ApprovalNotFound, "record not found")
                     })?;
+                let public: RecordPublic = serde_json::from_str(&public).map_err(malformed)?;
                 let blob: EncryptedBlob = serde_json::from_str(&raw).map_err(malformed)?;
                 let plaintext = Zeroizing::new(decrypt(
                     &key,
                     &blob,
-                    &traveler_aad(&container_id, traveler_id)?,
+                    &record_aad(&container_id, record_id)?,
                 )?);
-                let traveler: crate::travelers::TravelerDetails =
+                let record: crate::records::RecordDetails =
                     serde_json::from_slice(&plaintext).map_err(malformed)?;
-                traveler.validate()?;
+                record.validate(public.kind)?;
                 let mut fields = std::collections::BTreeMap::new();
                 for field in &scope.fields {
-                    let value = traveler.value(*field).ok_or_else(|| {
+                    let value = record.value(*field).ok_or_else(|| {
                         error(
                             ProtocolErrorCode::BackendInvalidRequest,
-                            "requested traveler field is missing",
+                            "requested record field is missing",
                         )
                     })?;
                     fields.insert(*field, Zeroizing::new(value.to_owned()));
@@ -1229,10 +1265,14 @@ impl CardCeremonies {
             signer_contribution_digest: contribution.digest()?,
             public_binding_digest: result.receipt_digest.clone(),
         };
-        // Checkout ciphertext contains a one-use CVC. Return it once, but
-        // persist only a separately signed public receipt for reconciliation.
+        // Checkout ciphertext contains a one-use CVC and a fill may contain a
+        // password. Return it once, but persist only a separately signed
+        // public receipt for reconciliation.
         let mut retained = result.clone();
-        if matches!(pending.request.effect, CardEffect::Checkout { .. }) {
+        if matches!(
+            pending.request.effect,
+            CardEffect::Checkout { .. } | CardEffect::FillRecord { .. }
+        ) {
             retained.encrypted_browser_result = None;
             let mut bytes = b"bloom-signer-ceremony-receipt/v1".to_vec();
             bytes.extend(retained.unsigned_canonical_bytes()?);

@@ -78,22 +78,12 @@ pub enum RenewalPeriod {
 
 impl CheckoutFacts {
     pub fn validate(&self) -> Result<(), ProtocolError> {
-        fn valid_origin(value: &str) -> bool {
-            url::Url::parse(value).is_ok_and(|u| {
-                u.scheme() == "https"
-                    && u.host_str().is_some()
-                    && u.username().is_empty()
-                    && u.password().is_none()
-                    && u.origin().ascii_serialization() == value
-            })
-        }
-        if self.origin.len() > 256
-            || !valid_origin(&self.origin)
+        if !crate::is_https_origin(&self.origin)
             || self.payment_frame_origins.len() > 8
             || self
                 .payment_frame_origins
                 .iter()
-                .any(|s| s.len() > 256 || !valid_origin(s))
+                .any(|s| !crate::is_https_origin(s))
             || self.currency.len() != 3
             || !self.currency.bytes().all(|b| b.is_ascii_uppercase())
             || self.installments == 0
@@ -163,17 +153,24 @@ pub fn is_calendar_date(value: &str) -> bool {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CardEffect {
-    SaveTraveler {
-        traveler_id: Token,
+    SaveRecord {
+        record_id: Token,
+        record_kind: crate::RecordKind,
         label: String,
+        /// Required for a login: the only site it is ever released to.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        origin: Option<String>,
     },
-    DeleteTraveler {
-        traveler_id: Token,
+    DeleteRecord {
+        record_id: Token,
     },
-    FillTraveler {
-        traveler_id: Token,
-        scope: crate::TravelerFillScope,
+    FillRecord {
+        record_id: Token,
+        scope: crate::FillScope,
         recipient_key: Base64UrlBytes,
+        /// The agent may read the filled values on the page afterwards.
+        agent_visible: bool,
+        agent_description: String,
     },
     Add {
         card_id: Token,
@@ -206,9 +203,9 @@ pub enum CardEffect {
 impl CardEffect {
     pub fn ceremony_kind(&self) -> CeremonyKind {
         match self {
-            Self::SaveTraveler { .. } => CeremonyKind::CardAdd,
-            Self::DeleteTraveler { .. } => CeremonyKind::CardDelete,
-            Self::FillTraveler { .. } => CeremonyKind::CardCheckout,
+            Self::SaveRecord { .. } => CeremonyKind::CardAdd,
+            Self::DeleteRecord { .. } => CeremonyKind::CardDelete,
+            Self::FillRecord { .. } => CeremonyKind::CardCheckout,
             Self::Add { .. } => CeremonyKind::CardAdd,
             Self::Delete { .. } => CeremonyKind::CardDelete,
             Self::Checkout { .. } | Self::ManualCheckout { .. } | Self::SiteCheckout { .. } => {
@@ -223,31 +220,56 @@ impl CardEffect {
             | Self::Checkout { card_id, .. } => Some(card_id),
             Self::ManualCheckout { card_id, .. } => card_id.as_ref(),
             Self::SiteCheckout { .. }
-            | Self::SaveTraveler { .. }
-            | Self::DeleteTraveler { .. }
-            | Self::FillTraveler { .. } => None,
+            | Self::SaveRecord { .. }
+            | Self::DeleteRecord { .. }
+            | Self::FillRecord { .. } => None,
+        }
+    }
+    pub fn record_id(&self) -> Option<&Token> {
+        match self {
+            Self::SaveRecord { record_id, .. }
+            | Self::DeleteRecord { record_id }
+            | Self::FillRecord { record_id, .. } => Some(record_id),
+            _ => None,
         }
     }
     pub fn validate(&self) -> Result<(), ProtocolError> {
         match self {
-            Self::SaveTraveler { label, .. }
-                if label.is_empty() || label.len() > 64 || label.chars().any(char::is_control) =>
-            {
-                Err(ProtocolError::new(
-                    ProtocolErrorCode::MalformedFrame,
-                    "invalid traveler label",
-                ))
+            Self::SaveRecord {
+                record_kind,
+                label,
+                origin,
+                ..
+            } => {
+                let origin_ok = match record_kind {
+                    crate::RecordKind::Login => {
+                        origin.as_deref().is_some_and(crate::is_https_origin)
+                    }
+                    crate::RecordKind::Person | crate::RecordKind::Item => origin.is_none(),
+                };
+                if label.is_empty()
+                    || label.len() > 64
+                    || label.chars().any(char::is_control)
+                    || !origin_ok
+                {
+                    return Err(ProtocolError::new(
+                        ProtocolErrorCode::MalformedFrame,
+                        "invalid record label or origin",
+                    ));
+                }
+                Ok(())
             }
-            Self::FillTraveler {
+            Self::FillRecord {
                 scope,
                 recipient_key,
+                agent_description,
                 ..
             } => {
                 scope.validate()?;
-                if recipient_key.decode().len() != 32 {
+                if recipient_key.decode().len() != 32 || agent_description.len() > 1024 {
                     return Err(ProtocolError::new(
                         ProtocolErrorCode::MalformedFrame,
-                        "invalid traveler recipient",
+                        "invalid record fill binding",
                     ));
                 }
                 Ok(())

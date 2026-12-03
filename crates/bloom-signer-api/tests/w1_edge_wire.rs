@@ -534,34 +534,48 @@ fn signer_requests() -> Vec<BrokerSignerRequest> {
     let id = IdRequest { id: digest(46) };
     vec![
         BrokerSignerRequest::SystemHello(hello()),
-        BrokerSignerRequest::TravelerList(Empty {}),
+        BrokerSignerRequest::RecordList(Empty {}),
         BrokerSignerRequest::CardPrepare(CardPrepareRequest {
             surface: legacy_local_surface(),
             operation_id: operation(90),
-            effect: CardEffect::SaveTraveler {
-                traveler_id: token("wife"),
+            effect: CardEffect::SaveRecord {
+                record_id: token("wife"),
+                record_kind: RecordKind::Person,
                 label: "Wife".into(),
+                origin: None,
+            },
+        }),
+        BrokerSignerRequest::CardPrepare(CardPrepareRequest {
+            surface: legacy_local_surface(),
+            operation_id: operation(93),
+            effect: CardEffect::SaveRecord {
+                record_id: token("shop-login"),
+                record_kind: RecordKind::Login,
+                label: "Shop".into(),
+                origin: Some("https://shop.example".into()),
             },
         }),
         BrokerSignerRequest::CardPrepare(CardPrepareRequest {
             surface: legacy_local_surface(),
             operation_id: operation(91),
-            effect: CardEffect::DeleteTraveler {
-                traveler_id: token("wife"),
+            effect: CardEffect::DeleteRecord {
+                record_id: token("wife"),
             },
         }),
         BrokerSignerRequest::CardPrepare(CardPrepareRequest {
             surface: legacy_local_surface(),
             operation_id: operation(92),
-            effect: CardEffect::FillTraveler {
-                traveler_id: token("wife"),
-                scope: TravelerFillScope {
+            effect: CardEffect::FillRecord {
+                record_id: token("wife"),
+                scope: FillScope {
                     origin: "https://airline.example".into(),
                     frame_origins: vec!["https://airline.example".into()],
                     document_binding: digest(90),
-                    fields: vec![TravelerField::GivenName, TravelerField::FamilyName],
+                    fields: vec![RecordField::GivenName, RecordField::FamilyName],
                 },
                 recipient_key: Base64UrlBytes::from_bytes(&[8; 32]),
+                agent_visible: true,
+                agent_description: "Shipping form".into(),
             },
         }),
         BrokerSignerRequest::CardList(Empty {}),
@@ -753,10 +767,12 @@ fn signer_responses() -> Vec<BrokerSignerResponse> {
     };
     vec![
         BrokerSignerResponse::SystemHello(hello()),
-        BrokerSignerResponse::TravelerList(vec![TravelerPublic {
-            traveler_id: Token::new("wife").unwrap(),
+        BrokerSignerResponse::RecordList(vec![RecordPublic {
+            record_id: Token::new("wife").unwrap(),
+            kind: RecordKind::Person,
             label: "Wife".into(),
-            fields: vec![TravelerField::GivenName, TravelerField::FamilyName],
+            origin: None,
+            fields: vec![RecordField::GivenName, RecordField::FamilyName],
         }]),
         BrokerSignerResponse::CardList(vec![CardPublic {
             card_id: token("card-one"),
@@ -928,21 +944,21 @@ where
 
 #[test]
 fn every_edge_request_and_response_variant_matches_frozen_v1_frames() {
-    // The v1.6 signer frame sets include exact surface status and the four
+    // The v1.7 signer frame sets include exact surface status and the four
     // cross-surface operations. These digests freeze every authority variant
-    // together with the strict v1.6 protocol range. Pair start includes the
+    // together with the strict v1.7 protocol range. Pair start includes the
     // original ceremony deadline, prepared terms name the destination's existing
     // passkeys, and `cross_surface.already_registered` ends a pairing without
     // enrollment; the pre-release callers must be repinned together.
     assert_wire_digest(
         "signer requests",
         signer_requests(),
-        "576de7bfd48a4be550074497e10b1bc05005df95dfb88603c9169e1c6bc257d4",
+        "fcab484340c1365946910fe24caf857028f2c07efe730c8a7d5f83f25faf9d69",
     );
     assert_wire_digest(
         "signer responses",
         signer_responses(),
-        "2e962bfe2eb6ae52298c6faf24ff3f1f9f08dd38fb5be7ddd3b08c1dcafc583c",
+        "9939d8fc8a895ea24a682b7bf235ffe787e73e49f34bd512398a2ccf17190bbc",
     );
     assert_wire_digest(
         "control requests",
