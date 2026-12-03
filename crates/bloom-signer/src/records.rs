@@ -54,8 +54,10 @@ impl RecordDetails {
             || (has(AddressLine2) && !has(AddressLine1))
             || !check(Email, |s| s.contains('@'))
             || !check(Phone, |s| s.len() <= 48)
-            // Checkout cannot hide a shorter value from the agent.
-            || !check(Value, |s| s.chars().count() >= 6)
+            // Checkout hides the letters and digits of a value from the agent,
+            // whatever separators the page writes between them. It cannot
+            // hide fewer than six.
+            || !check(Value, |s| s.chars().filter(|c| c.is_alphanumeric()).count() >= 6)
         {
             return Err(ProtocolError::new(
                 ProtocolErrorCode::MalformedFrame,
@@ -108,6 +110,17 @@ mod tests {
         let login = [(Username, "ana@example.com"), (Password, "p")];
         assert!(details(&login).validate(RecordKind::Login).is_ok());
         assert!(details(&login[..1]).validate(RecordKind::Login).is_err());
+        // An item counts letters and digits, as Checkout does when it hides it.
+        assert!(
+            details(&[(Value, "20-30405060-7")])
+                .validate(RecordKind::Item)
+                .is_ok()
+        );
+        assert!(
+            details(&[(Value, "12-345")])
+                .validate(RecordKind::Item)
+                .is_err()
+        );
         let long = "x".repeat(1024);
         assert!(
             details(&[(Username, "ana"), (Password, &long)])

@@ -53,8 +53,11 @@ pub use bloom_rpc_wire::{
 /// Version 1.6 requires exact Signer-owned surface bindings for ceremonies.
 /// Earlier peers cannot safely represent remote WebAuthn authority.
 pub const SIGNER_API_MAJOR: u16 = 1;
-pub const SIGNER_API_MINOR_MIN: u16 = 6;
-pub const SIGNER_API_MINOR_MAX: u16 = 6;
+// Released 1.6 (Bloom v0.5.2) named saved people `traveler.*`. Version 1.7
+// replaces those methods and effects with `record.*`; a 1.6 peer is refused
+// at the hello instead of at its first saved-record call.
+pub const SIGNER_API_MINOR_MIN: u16 = 7;
+pub const SIGNER_API_MINOR_MAX: u16 = 7;
 pub const SIGNER_API_CURRENT: ProtocolVersion =
     ProtocolVersion::new(SIGNER_API_MAJOR, SIGNER_API_MINOR_MAX);
 pub const SIGNER_API_RANGE: ProtocolVersionRange =
