@@ -2832,13 +2832,13 @@ fn custody_registration_restart_and_passkey_add_are_atomic_and_kind_bound() {
     assert_eq!(result.public_status, CeremonyState::Completed);
     assert_eq!(result.public_key_refs.len(), 3);
     let evm_root = &result.public_key_refs[0];
-    let bitcoin_root = &result.public_key_refs[1];
-    let solana_root = &result.public_key_refs[2];
+    let solana_root = &result.public_key_refs[1];
+    let bitcoin_root = &result.public_key_refs[2];
     assert_eq!(evm_root.backend.as_str(), "local");
     assert_eq!(evm_root.backend_instance, registered_wallet_id);
     evm_root.validate().unwrap();
-    bitcoin_root.validate().unwrap();
     solana_root.validate().unwrap();
+    bitcoin_root.validate().unwrap();
     let backend = registry
         .get(&evm_root.backend, &evm_root.backend_instance)
         .unwrap();
@@ -4694,6 +4694,61 @@ fn solana_request(account: Option<u32>) -> DerivedAccountRequest {
         requested_role: Token::new("solana-account").unwrap(),
         account,
     }
+}
+
+fn bitcoin_request(account: Option<u32>) -> DerivedAccountRequest {
+    DerivedAccountRequest {
+        derivation_profile: DerivationProfile::Bip84BitcoinSecp256k1V1,
+        requested_role: Token::new("bitcoin-account").unwrap(),
+        account,
+    }
+}
+
+#[test]
+fn bip39_three_family_allocation_shares_one_number_chosen_by_signer() {
+    let authenticator = VirtualAuthenticator::generate();
+    let (service, engine, _registry) = bip39_service(&authenticator);
+    let wallet_id = Token::new("bip39-wallet-trio").unwrap();
+    complete_bip39_registration(
+        &service,
+        &authenticator,
+        &wallet_id,
+        &operation("b0"),
+        10_000,
+    );
+    let trio = complete_account_allocate_many(
+        &service,
+        &authenticator,
+        &wallet_id,
+        &operation("b1"),
+        vec![
+            evm_request(None),
+            solana_request(None),
+            bitcoin_request(None),
+        ],
+        10_100,
+    );
+    assert_eq!(trio.public_key_refs.len(), 3);
+    let mut paths: Vec<String> = trio
+        .public_key_refs
+        .iter()
+        .map(|key_ref| {
+            engine
+                .derived_account_descriptor(key_ref)
+                .unwrap()
+                .unwrap()
+                .path
+        })
+        .collect();
+    paths.sort();
+    assert_eq!(
+        paths,
+        vec![
+            "m/44'/501'/1'/0'".to_owned(),
+            "m/44'/60'/0'/0/1".to_owned(),
+            "m/84'/0'/1'/0/0".to_owned(),
+        ]
+    );
 }
 
 fn paths_by_family(engine: &SignerEngine, result: &CustodyResult) -> (String, String) {

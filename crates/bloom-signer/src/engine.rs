@@ -3214,18 +3214,7 @@ impl SignerEngine {
                 path: public.path.clone(),
             }),
         };
-        let supported_crypto_suites = match profile {
-            DerivationProfile::Bip44EvmSecp256k1V1 => vec![
-                bloom_signer_api::CryptoSuite::Secp256k1Keccak256Recoverable,
-                bloom_signer_api::CryptoSuite::Secp256k1Sha256Recoverable,
-            ],
-            DerivationProfile::Bip44SolanaSlip10Ed25519V1 => {
-                vec![bloom_signer_api::CryptoSuite::Ed25519Message]
-            }
-            DerivationProfile::Bip84BitcoinSecp256k1V1 => {
-                vec![bloom_signer_api::CryptoSuite::Secp256k1Sha256Recoverable]
-            }
-        };
+        let supported_crypto_suites = profile.allowed_crypto_suites().to_vec();
         let canonical_public_key = Base64UrlBytes::from_bytes(&spki_der);
         let description = bloom_signer_backend_api::KeyDescription {
             key_ref: key_ref.clone(),
@@ -3407,18 +3396,7 @@ impl SignerEngine {
             )?),
             public_key_encoding: encoding,
             public_key_fingerprint: fingerprint,
-            supported_crypto_suites: match *profile {
-                DerivationProfile::Bip44EvmSecp256k1V1 => vec![
-                    bloom_signer_api::CryptoSuite::Secp256k1Keccak256Recoverable,
-                    bloom_signer_api::CryptoSuite::Secp256k1Sha256Recoverable,
-                ],
-                DerivationProfile::Bip44SolanaSlip10Ed25519V1 => {
-                    vec![bloom_signer_api::CryptoSuite::Ed25519Message]
-                }
-                DerivationProfile::Bip84BitcoinSecp256k1V1 => {
-                    vec![bloom_signer_api::CryptoSuite::Secp256k1Sha256Recoverable]
-                }
-            },
+            supported_crypto_suites: profile.allowed_crypto_suites().to_vec(),
             lifecycle,
         }))
     }

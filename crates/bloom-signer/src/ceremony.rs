@@ -1506,18 +1506,16 @@ impl SignerCeremonyService {
         }
         if let Some(bloom_signer_api::DerivationRef::Bip39Multicurve { profile, .. }) =
             &request.terms.key_ref.derivation
-        {
-            if request
+            && request
                 .terms
                 .allowed_crypto_suites
                 .iter()
                 .any(|suite| !profile.allowed_crypto_suites().contains(suite))
-            {
-                return Err(protocol(
-                    ProtocolErrorCode::SuiteNotAllowed,
-                    "approval contains a suite unsupported by the key's derivation profile",
-                ));
-            }
+        {
+            return Err(protocol(
+                ProtocolErrorCode::SuiteNotAllowed,
+                "approval contains a suite unsupported by the key's derivation profile",
+            ));
         }
         let request_digest = canonical_digest(&request)?;
         if let Some(existing) = self.pending.lock().get(&request.activation_operation_id) {
@@ -3747,13 +3745,12 @@ impl SignerCeremonyService {
             bloom_signer_api::KeySpec::Secp256k1 => {
                 if let Some(bloom_signer_api::DerivationRef::Bip39Multicurve { profile, .. }) =
                     &root.derivation
+                    && *profile != bloom_signer_api::DerivationProfile::Bip44EvmSecp256k1V1
                 {
-                    if *profile != bloom_signer_api::DerivationProfile::Bip44EvmSecp256k1V1 {
-                        return Err(protocol(
-                            ProtocolErrorCode::BackendInvalidRequest,
-                            "secp256k1 Petal keys require an EVM account parent",
-                        ));
-                    }
+                    return Err(protocol(
+                        ProtocolErrorCode::BackendInvalidRequest,
+                        "secp256k1 Petal keys require an EVM account parent",
+                    ));
                 }
                 (
                     Token::new(PETAL_SUBKEY_NAMESPACE).expect("static token"),

@@ -484,28 +484,12 @@ pub fn next_account_number(
             |row| row.get(0),
         )
         .map_err(storage)?;
-    let bitcoin_highest: Option<i64> = connection
-        .query_row(
-            "SELECT MAX(account) FROM derivation_allocations
-              WHERE wallet_id = ?1 AND profile = ?2",
-            rusqlite::params![wallet_id.as_str(), PROFILE_BITCOIN],
-            |row| row.get(0),
-        )
-        .map_err(storage)?;
-    let bitcoin_tombstone_next: Option<i64> = connection
-        .query_row(
-            "SELECT MAX(account) + 1 FROM derivation_tombstones
-              WHERE wallet_id = ?1 AND profile = ?2",
-            rusqlite::params![wallet_id.as_str(), PROFILE_BITCOIN],
-            |row| row.get(0),
-        )
-        .map_err(storage)?;
+    let bitcoin_next = i64::from(next_bitcoin_account_number(connection, wallet_id)?);
     let next = evm_next
         .unwrap_or(0)
         .max(evm_tombstone_next.unwrap_or(0))
         .max(solana_highest.map_or(0, |highest| highest + 1))
-        .max(bitcoin_highest.map_or(0, |highest| highest + 1))
-        .max(bitcoin_tombstone_next.unwrap_or(0));
+        .max(bitcoin_next);
     u32::try_from(next)
         .ok()
         .filter(|next| *next < (1_u32 << 31))

@@ -1110,31 +1110,22 @@ impl LocalSignerBackend {
             return Err(BackendError::InvalidRequest);
         };
         let (account, index) = parse_bip39_path(*profile, path)?;
-        let (spki, suites) = match profile {
+        let spki = match profile {
             DerivationProfile::Bip44EvmSecp256k1V1 => {
-                let derived = bloom_signer_derive::derive_evm_account(seed, account, index)
-                    .map_err(|_| BackendError::DefinitiveRejected)?;
-                (
-                    derived.spki_der,
-                    vec![
-                        CryptoSuite::Secp256k1Keccak256Recoverable,
-                        CryptoSuite::Secp256k1Sha256Recoverable,
-                    ],
-                )
+                bloom_signer_derive::derive_evm_account(seed, account, index)
+                    .map_err(|_| BackendError::DefinitiveRejected)?
+                    .spki_der
             }
             DerivationProfile::Bip44SolanaSlip10Ed25519V1 => {
-                let derived = derive_solana_key_for_path(seed, account, index, path)?;
-                (derived.spki_der, vec![CryptoSuite::Ed25519Message])
+                derive_solana_key_for_path(seed, account, index, path)?.spki_der
             }
             DerivationProfile::Bip84BitcoinSecp256k1V1 => {
-                let derived = bloom_signer_derive::derive_bitcoin_account(seed, account)
-                    .map_err(|_| BackendError::DefinitiveRejected)?;
-                (
-                    derived.spki_der,
-                    vec![CryptoSuite::Secp256k1Sha256Recoverable],
-                )
+                bloom_signer_derive::derive_bitcoin_account(seed, account)
+                    .map_err(|_| BackendError::DefinitiveRejected)?
+                    .spki_der
             }
         };
+        let suites = profile.allowed_crypto_suites().to_vec();
         let fingerprint = Digest32::from_bytes(Sha256::digest(&spki).into());
         if fingerprint != key_ref.public_key_fingerprint {
             return Err(BackendError::DefinitiveRejected);
@@ -1298,13 +1289,11 @@ impl SignerBackend for LocalSignerBackend {
             }
             if let Some(DerivationRef::Bip39Multicurve { profile, .. }) =
                 &request.key_ref.derivation
-            {
-                if !profile
+                && !profile
                     .allowed_crypto_suites()
                     .contains(&request.crypto_suite)
-                {
-                    return Err(BackendError::Unsupported);
-                }
+            {
+                return Err(BackendError::Unsupported);
             }
             match request.crypto_suite {
                 CryptoSuite::Secp256k1Keccak256Recoverable
