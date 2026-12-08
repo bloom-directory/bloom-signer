@@ -648,7 +648,7 @@ pub fn prepare_allocation_at(
         // every prior lifecycle, including retired and tombstoned rows. This
         // decision belongs in the authoritative registry transaction; an
         // active-only public projection cannot safely choose it.
-        None if matches!(profile, PROFILE_SOLANA | PROFILE_BITCOIN) => {
+        None if profile == PROFILE_SOLANA => {
             let highest_alloc: Option<i64> = transaction
                 .query_row(
                     "SELECT MAX(account) FROM derivation_allocations
