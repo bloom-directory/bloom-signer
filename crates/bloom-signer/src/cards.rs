@@ -333,15 +333,10 @@ fn check_fill(
             "record is saved for another site",
         ));
     }
-    // Checkout hides a document number from the agent after typing it. The
-    // other document fields are too short to hide, so they stay private.
-    if agent_visible
-        && (public.kind == RecordKind::Login
-            || scope
-                .fields
-                .iter()
-                .any(|f| f.is_document() && *f != RecordField::DocumentNumber))
-    {
+    // Logins never appear on the agent's page. Person fields (including
+    // document metadata) may be filled after approval; Checkout hides
+    // document_number from the agent after typing it.
+    if agent_visible && public.kind == RecordKind::Login {
         return Err(error(
             ProtocolErrorCode::BackendInvalidRequest,
             "this record cannot be shown to the agent",
