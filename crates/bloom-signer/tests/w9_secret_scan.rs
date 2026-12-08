@@ -216,8 +216,8 @@ fn bip39_secret_scan_is_empty_across_logs_audit_sqlite_and_responses() {
         40_000,
     );
     let evm_child = import_result.public_key_refs[0].clone();
-    let bitcoin_child = import_result.public_key_refs[1].clone();
-    let solana_child = import_result.public_key_refs[2].clone();
+    let solana_child = import_result.public_key_refs[1].clone();
+    let bitcoin_child = import_result.public_key_refs[2].clone();
 
     let backend = registry
         .get(&Token::new("local").unwrap(), &wallet_id)

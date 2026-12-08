@@ -1296,6 +1296,16 @@ impl SignerBackend for LocalSignerBackend {
             {
                 return Err(BackendError::Unsupported);
             }
+            if let Some(DerivationRef::Bip39Multicurve { profile, .. }) =
+                &request.key_ref.derivation
+            {
+                if !profile
+                    .allowed_crypto_suites()
+                    .contains(&request.crypto_suite)
+                {
+                    return Err(BackendError::Unsupported);
+                }
+            }
             match request.crypto_suite {
                 CryptoSuite::Secp256k1Keccak256Recoverable
                 | CryptoSuite::Secp256k1Sha256Recoverable => {

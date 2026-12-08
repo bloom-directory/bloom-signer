@@ -432,7 +432,7 @@ fn bip39_process_boundary_end_to_end() {
             &OperationId::new("10".repeat(32)).unwrap(),
             10_000,
         );
-        let (evm_child, bitcoin_child, solana_child) = (
+        let (evm_child, solana_child, bitcoin_child) = (
             registration.public_key_refs[0].clone(),
             registration.public_key_refs[1].clone(),
             registration.public_key_refs[2].clone(),
@@ -557,7 +557,7 @@ fn bip39_derived_account_list_and_ceremony_retire_are_restart_safe() {
             40_000,
         );
         let evm_child = registration.public_key_refs[0].clone();
-        let solana_child = registration.public_key_refs[2].clone();
+        let solana_child = registration.public_key_refs[1].clone();
 
         let listed = engine.derived_account_descriptors(&wallet_id).unwrap();
         assert_eq!(listed.len(), 3);
@@ -689,7 +689,7 @@ fn bip39_export_restore_round_trips_allocated_accounts() {
             70_000,
         );
         let evm_child = registration.public_key_refs[0].clone();
-        let solana_child = registration.public_key_refs[2].clone();
+        let solana_child = registration.public_key_refs[1].clone();
 
         let expected = engine.derived_account_descriptors(&wallet_id).unwrap();
         assert_eq!(expected.len(), 3);
@@ -745,7 +745,7 @@ fn bip39_restored_wallet_signs_from_its_restored_derived_account() {
             80_000,
         );
         let evm_child = registration.public_key_refs[0].clone();
-        let solana_child = registration.public_key_refs[2].clone();
+        let solana_child = registration.public_key_refs[1].clone();
         (
             evm_child,
             solana_child,

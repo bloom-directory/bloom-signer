@@ -1504,6 +1504,21 @@ impl SignerCeremonyService {
                 "approval contains a suite unsupported by the exact backend",
             ));
         }
+        if let Some(bloom_signer_api::DerivationRef::Bip39Multicurve { profile, .. }) =
+            &request.terms.key_ref.derivation
+        {
+            if request
+                .terms
+                .allowed_crypto_suites
+                .iter()
+                .any(|suite| !profile.allowed_crypto_suites().contains(suite))
+            {
+                return Err(protocol(
+                    ProtocolErrorCode::SuiteNotAllowed,
+                    "approval contains a suite unsupported by the key's derivation profile",
+                ));
+            }
+        }
         let request_digest = canonical_digest(&request)?;
         if let Some(existing) = self.pending.lock().get(&request.activation_operation_id) {
             if existing.request_digest != request_digest {
@@ -3729,10 +3744,22 @@ impl SignerCeremonyService {
         scope: &PetalKeyScope,
     ) -> Result<GenericCustodyOutcome, ProtocolError> {
         let (namespace_id, canonical_prefix) = match root.key_spec {
-            bloom_signer_api::KeySpec::Secp256k1 => (
-                Token::new(PETAL_SUBKEY_NAMESPACE).expect("static token"),
-                PETAL_SUBKEY_PREFIX.to_owned(),
-            ),
+            bloom_signer_api::KeySpec::Secp256k1 => {
+                if let Some(bloom_signer_api::DerivationRef::Bip39Multicurve { profile, .. }) =
+                    &root.derivation
+                {
+                    if *profile != bloom_signer_api::DerivationProfile::Bip44EvmSecp256k1V1 {
+                        return Err(protocol(
+                            ProtocolErrorCode::BackendInvalidRequest,
+                            "secp256k1 Petal keys require an EVM account parent",
+                        ));
+                    }
+                }
+                (
+                    Token::new(PETAL_SUBKEY_NAMESPACE).expect("static token"),
+                    PETAL_SUBKEY_PREFIX.to_owned(),
+                )
+            }
             bloom_signer_api::KeySpec::Ed25519 => {
                 let Some(bloom_signer_api::DerivationRef::Bip39Multicurve {
                     profile: bloom_signer_api::DerivationProfile::Bip44SolanaSlip10Ed25519V1,

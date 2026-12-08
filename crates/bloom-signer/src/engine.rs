@@ -2878,13 +2878,18 @@ impl SignerEngine {
                 let mut ordered: Vec<&DerivedAccountRequest> = requests.iter().collect();
                 ordered.sort_by_key(|request| match request.derivation_profile {
                     DerivationProfile::Bip44EvmSecp256k1V1 => 0,
-                    DerivationProfile::Bip84BitcoinSecp256k1V1 => 1,
-                    DerivationProfile::Bip44SolanaSlip10Ed25519V1 => 2,
+                    DerivationProfile::Bip44SolanaSlip10Ed25519V1 => 1,
+                    DerivationProfile::Bip84BitcoinSecp256k1V1 => 2,
                 });
 
                 let mut connection = self.connection.lock();
-                let mut number =
-                    crate::derivation_registry::next_account_number(&connection, wallet_id)?;
+                let mut number = if ordered.len() == 1
+                    && ordered[0].derivation_profile == DerivationProfile::Bip84BitcoinSecp256k1V1
+                {
+                    crate::derivation_registry::next_bitcoin_account_number(&connection, wallet_id)?
+                } else {
+                    crate::derivation_registry::next_account_number(&connection, wallet_id)?
+                };
                 // A BIP-32 invalid secp256k1 child (EVM or Bitcoin) at the
                 // chosen number is tombstoned and the next number is taken for
                 // all requested families.

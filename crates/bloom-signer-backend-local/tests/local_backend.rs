@@ -492,3 +492,64 @@ fn bip32_seed_wallet_unlocks_derives_signs_and_round_trips() {
         child.public_key_fingerprint
     );
 }
+
+#[test]
+fn bitcoin_bip84_key_allows_sha256_and_rejects_keccak256() {
+    use bloom_signer_api::DerivationProfile;
+
+    let kek = [0x55u8; 32];
+    let entropy = [0x11u8; 16];
+    let backend = LocalSignerBackend::provision_bip39(
+        Token::new("btc-suite-test").unwrap(),
+        Token::new("wallet-root-1").unwrap(),
+        SecretBytes::new(entropy.to_vec()),
+        SecretBytes::new(kek.to_vec()),
+        ed25519_dalek::SigningKey::from_bytes(&[7; 32]).verifying_key(),
+    )
+    .unwrap();
+
+    let mnemonic = bloom_signer_derive::mnemonic_from_entropy(&entropy).unwrap();
+    let seed = bloom_signer_derive::seed_from_mnemonic(&mnemonic).unwrap();
+    let derived = bloom_signer_derive::derive_bitcoin_account(&seed, 0).unwrap();
+    let btc_key = KeyRef {
+        backend: Token::new("local").unwrap(),
+        backend_instance: Token::new("btc-suite-test").unwrap(),
+        locator: "btc-account-0".into(),
+        key_spec: KeySpec::Secp256k1,
+        public_key_fingerprint: Digest32::from_bytes(derived.fingerprint),
+        derivation: Some(DerivationRef::Bip39Multicurve {
+            wallet_seed_ref: Token::new("wallet-root-1").unwrap(),
+            profile: DerivationProfile::Bip84BitcoinSecp256k1V1,
+            path: derived.path,
+        }),
+    };
+    backend.register_bip39_child(btc_key.clone(), None).unwrap();
+    futures::executor::block_on(backend.activate(&btc_key, SecretBytes::new(kek.to_vec())))
+        .unwrap();
+
+    // Keccak256 must be rejected for a Bitcoin BIP-84 key.
+    let keccak_err = futures::executor::block_on(backend.sign(BackendSignRequest {
+        provider_attempt_id: Digest32::new("11".repeat(32)).unwrap(),
+        key_ref: btc_key.clone(),
+        crypto_suite: CryptoSuite::Secp256k1Keccak256Recoverable,
+        input: BackendInput::Digest32 {
+            digest: Digest32::new("22".repeat(32)).unwrap(),
+        },
+        deadline_ms: DecimalU64::new(1_000_000),
+    }))
+    .unwrap_err();
+    assert_eq!(keccak_err, BackendError::Unsupported);
+
+    // SHA-256 signing must succeed.
+    let sha_sig = futures::executor::block_on(backend.sign(BackendSignRequest {
+        provider_attempt_id: Digest32::new("33".repeat(32)).unwrap(),
+        key_ref: btc_key,
+        crypto_suite: CryptoSuite::Secp256k1Sha256Recoverable,
+        input: BackendInput::Digest32 {
+            digest: Digest32::new("44".repeat(32)).unwrap(),
+        },
+        deadline_ms: DecimalU64::new(1_000_000),
+    }))
+    .unwrap();
+    assert_eq!(sha_sig.bytes.decode().len(), 65);
+}

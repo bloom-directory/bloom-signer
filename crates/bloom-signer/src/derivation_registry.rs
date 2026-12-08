@@ -517,6 +517,42 @@ pub fn next_account_number(
         })
 }
 
+/// Return the lowest unused Bitcoin account number for `wallet_id`, starting
+/// at 0 even if EVM or Solana accounts already exist on the wallet.
+pub fn next_bitcoin_account_number(
+    connection: &Connection,
+    wallet_id: &Token,
+) -> Result<u32, ProtocolError> {
+    let bitcoin_highest: Option<i64> = connection
+        .query_row(
+            "SELECT MAX(account) FROM derivation_allocations
+              WHERE wallet_id = ?1 AND profile = ?2",
+            rusqlite::params![wallet_id.as_str(), PROFILE_BITCOIN],
+            |row| row.get(0),
+        )
+        .map_err(storage)?;
+    let bitcoin_tombstone_next: Option<i64> = connection
+        .query_row(
+            "SELECT MAX(account) + 1 FROM derivation_tombstones
+              WHERE wallet_id = ?1 AND profile = ?2",
+            rusqlite::params![wallet_id.as_str(), PROFILE_BITCOIN],
+            |row| row.get(0),
+        )
+        .map_err(storage)?;
+    let next = bitcoin_highest
+        .map_or(0, |highest| highest + 1)
+        .max(bitcoin_tombstone_next.unwrap_or(0));
+    u32::try_from(next)
+        .ok()
+        .filter(|next| *next < (1_u32 << 31))
+        .ok_or_else(|| {
+            ProtocolError::new(
+                ProtocolErrorCode::LimitExceededOperations,
+                "account number space is exhausted",
+            )
+        })
+}
+
 /// Record that `(account, index)` is a BIP-32 invalid child so no later
 /// allocation, targeted or ordinary, ever selects it. `INSERT OR IGNORE`
 /// keeps a retry with the same conclusion a no-op.

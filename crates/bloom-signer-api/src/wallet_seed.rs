@@ -93,6 +93,17 @@ impl DerivationProfile {
             Self::Bip44SolanaSlip10Ed25519V1 => KeySpec::Ed25519,
         }
     }
+
+    pub const fn allowed_crypto_suites(self) -> &'static [CryptoSuite] {
+        match self {
+            Self::Bip44EvmSecp256k1V1 => &[
+                CryptoSuite::Secp256k1Keccak256Recoverable,
+                CryptoSuite::Secp256k1Sha256Recoverable,
+            ],
+            Self::Bip44SolanaSlip10Ed25519V1 => &[CryptoSuite::Ed25519Message],
+            Self::Bip84BitcoinSecp256k1V1 => &[CryptoSuite::Secp256k1Sha256Recoverable],
+        }
+    }
 }
 
 /// Explicit encoding of a descriptor's `canonical_public_key` bytes.
