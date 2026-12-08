@@ -216,7 +216,8 @@ fn bip39_secret_scan_is_empty_across_logs_audit_sqlite_and_responses() {
         40_000,
     );
     let evm_child = import_result.public_key_refs[0].clone();
-    let solana_child = import_result.public_key_refs[1].clone();
+    let bitcoin_child = import_result.public_key_refs[1].clone();
+    let solana_child = import_result.public_key_refs[2].clone();
 
     let backend = registry
         .get(&Token::new("local").unwrap(), &wallet_id)
@@ -227,6 +228,16 @@ fn bip39_secret_scan_is_empty_across_logs_audit_sqlite_and_responses() {
         crypto_suite: CryptoSuite::Secp256k1Keccak256Recoverable,
         input: BackendInput::Digest32 {
             digest: Digest32::from_bytes([0x5Au8; 32]),
+        },
+        deadline_ms: DecimalU64::new(1_000_000),
+    }))
+    .unwrap();
+    futures::executor::block_on(backend.sign(BackendSignRequest {
+        provider_attempt_id: Digest32::new("45".repeat(32)).unwrap(),
+        key_ref: bitcoin_child.clone(),
+        crypto_suite: CryptoSuite::Secp256k1Sha256Recoverable,
+        input: BackendInput::Digest32 {
+            digest: Digest32::from_bytes([0x6Bu8; 32]),
         },
         deadline_ms: DecimalU64::new(1_000_000),
     }))

@@ -77,6 +77,16 @@ fn bip39_child(entropy: &[u8], profile: DerivationProfile) -> (KeyRef, Vec<u8>, 
                 vec![CryptoSuite::Ed25519Message],
             )
         }
+        DerivationProfile::Bip84BitcoinSecp256k1V1 => {
+            let derived = bloom_signer_derive::derive_bitcoin_account(&seed, 0).unwrap();
+            (
+                "m/84'/0'/0'/0/0",
+                KeySpec::Secp256k1,
+                derived.spki_der,
+                derived.fingerprint,
+                vec![CryptoSuite::Secp256k1Sha256Recoverable],
+            )
+        }
     };
     let key_ref = KeyRef {
         backend: Token::new("local").unwrap(),

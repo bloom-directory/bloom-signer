@@ -139,7 +139,11 @@ impl KeyRef {
                 validate_bip32_path(path)
             }
             (KeySpec::Secp256k1, Some(DerivationRef::Bip39Multicurve { profile, path, .. }))
-                if *profile == crate::DerivationProfile::Bip44EvmSecp256k1V1 =>
+                if matches!(
+                    *profile,
+                    crate::DerivationProfile::Bip44EvmSecp256k1V1
+                        | crate::DerivationProfile::Bip84BitcoinSecp256k1V1
+                ) =>
             {
                 validate_bip32_path(path)
             }

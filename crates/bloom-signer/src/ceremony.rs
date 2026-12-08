@@ -3128,9 +3128,10 @@ impl SignerCeremonyService {
                             registration.wallet_id.clone(),
                         );
                         // D1: allocate the canonical initial EVM account
-                        // m/44'/60'/0'/0/0 and the canonical Solana child
-                        // inside the same apply. The root is never a signable
-                        // KeyRef, so both public_key_refs are allocated here.
+                        // m/44'/60'/0'/0/0, Solana child m/44'/501'/0'/0', and
+                        // Bitcoin child m/84'/0'/0'/0/0 inside the same apply.
+                        // The root is never a signable KeyRef, so all three
+                        // public_key_refs are allocated here.
                         let requests = [
                             bloom_signer_api::DerivedAccountRequest {
                                 derivation_profile:
@@ -3142,6 +3143,13 @@ impl SignerCeremonyService {
                                 derivation_profile:
                                     bloom_signer_api::DerivationProfile::Bip44SolanaSlip10Ed25519V1,
                                 requested_role: Token::new("solana-account").expect("static token"),
+                                account: None,
+                            },
+                            bloom_signer_api::DerivedAccountRequest {
+                                derivation_profile:
+                                    bloom_signer_api::DerivationProfile::Bip84BitcoinSecp256k1V1,
+                                requested_role: Token::new("bitcoin-account")
+                                    .expect("static token"),
                                 account: None,
                             },
                         ];

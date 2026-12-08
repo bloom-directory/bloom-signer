@@ -29,8 +29,8 @@ use zeroize::Zeroizing;
 
 use bloom_signer_api::Digest32;
 use bloom_signer_derive::{
-    SEED_BYTES, derive_evm_account, derive_solana_account, mnemonic_from_entropy,
-    seed_from_mnemonic,
+    SEED_BYTES, derive_bitcoin_account, derive_evm_account, derive_solana_account,
+    mnemonic_from_entropy, seed_from_mnemonic,
 };
 
 #[derive(Debug, Error)]
@@ -167,6 +167,17 @@ fn account_index(account: &ActivatedAccount) -> Result<(u32, u32), SigningEdgeEr
                 .ok_or(SigningEdgeError::DescriptorMismatch)?;
             Ok((account_value, 0))
         }
+        crate::derivation_registry::PROFILE_BITCOIN => {
+            let tail = account
+                .path
+                .strip_prefix("m/84'/0'/")
+                .ok_or(SigningEdgeError::DescriptorMismatch)?;
+            let account_value = tail
+                .strip_suffix("'/0/0")
+                .and_then(|value| value.parse::<u32>().ok())
+                .ok_or(SigningEdgeError::DescriptorMismatch)?;
+            Ok((account_value, 0))
+        }
         _ => Err(SigningEdgeError::DescriptorMismatch),
     }
 }
@@ -209,6 +220,35 @@ pub fn sign_evm_digest(
     }
     let (account_value, index_value) = account_index(account)?;
     let derived = derive_evm_account(seed, account_value, index_value)
+        .map_err(|error| SigningEdgeError::Derivation(error.to_string()))?;
+    verify_descriptor(&derived.spki_der, account)?;
+    let signing = SigningKey::from_bytes((&*derived.private_key).into())
+        .map_err(|_| SigningEdgeError::DescriptorMismatch)?;
+    let (signature, recovery_id) = signing.sign_prehash_recoverable(digest);
+    let verifying: VerifyingKey = *signing.verifying_key();
+    let recovered = VerifyingKey::recover_from_prehash(digest, &signature, recovery_id)
+        .map_err(|_| SigningEdgeError::SelfVerificationFailed)?;
+    if recovered != verifying {
+        return Err(SigningEdgeError::SelfVerificationFailed);
+    }
+    let mut out = [0u8; 65];
+    out[..64].copy_from_slice(&signature.to_bytes());
+    out[64] = recovery_id.to_byte();
+    Ok(out)
+}
+
+/// Sign a 32-byte Bitcoin BIP-143 sighash digest with the registered BIP-84
+/// secp256k1 child, returning a 65-byte low-S recoverable signature.
+pub fn sign_bitcoin_digest(
+    seed: &[u8; SEED_BYTES],
+    account: &ActivatedAccount,
+    digest: &[u8; EVM_DIGEST_BYTES],
+) -> Result<[u8; 65], SigningEdgeError> {
+    if account.profile != crate::derivation_registry::PROFILE_BITCOIN {
+        return Err(SigningEdgeError::DescriptorMismatch);
+    }
+    let (account_value, _) = account_index(account)?;
+    let derived = derive_bitcoin_account(seed, account_value)
         .map_err(|error| SigningEdgeError::Derivation(error.to_string()))?;
     verify_descriptor(&derived.spki_der, account)?;
     let signing = SigningKey::from_bytes((&*derived.private_key).into())

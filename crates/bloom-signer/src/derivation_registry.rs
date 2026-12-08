@@ -69,6 +69,7 @@ fn transition_payload(
 
 pub const PROFILE_EVM: &str = "bip44-evm-secp256k1-v1";
 pub const PROFILE_SOLANA: &str = "bip44-solana-slip10-ed25519-v1";
+pub const PROFILE_BITCOIN: &str = "bip84-bitcoin-secp256k1-v1";
 
 pub const STATE_PREPARED: &str = "PREPARED";
 pub const STATE_INDEX_COMMITTED: &str = "INDEX_COMMITTED";
@@ -79,6 +80,7 @@ pub const STATE_TOMBSTONED: &str = "TOMBSTONED";
 
 pub const ROLE_EVM_ACCOUNT: &str = "evm-account";
 pub const ROLE_SOLANA_ACCOUNT: &str = "solana-account";
+pub const ROLE_BITCOIN_ACCOUNT: &str = "bitcoin-account";
 
 pub const DEFAULT_NAMESPACE_CAP: u64 = 100;
 
@@ -112,7 +114,8 @@ pub fn migrate(connection: &Connection) -> Result<(), ProtocolError> {
             CREATE TABLE IF NOT EXISTS derivation_namespaces (
                 wallet_id TEXT NOT NULL,
                 profile TEXT NOT NULL CHECK (profile IN ('bip44-evm-secp256k1-v1',
-                                                         'bip44-solana-slip10-ed25519-v1')),
+                                                         'bip44-solana-slip10-ed25519-v1',
+                                                         'bip84-bitcoin-secp256k1-v1')),
                 role TEXT NOT NULL,
                 account INTEGER NOT NULL CHECK (account >= 0),
                 next_index INTEGER NOT NULL CHECK (next_index >= 0),
@@ -186,6 +189,44 @@ pub fn migrate(connection: &Connection) -> Result<(), ProtocolError> {
                  ADD COLUMN authority_committed INTEGER NOT NULL DEFAULT 1
                  CHECK (authority_committed IN (0, 1))",
                 [],
+            )
+            .map_err(storage)?;
+    }
+    let namespaces_sql: Option<String> = connection
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'derivation_namespaces'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(storage)?;
+    if namespaces_sql
+        .as_deref()
+        .is_some_and(|sql| !sql.contains(PROFILE_BITCOIN))
+    {
+        connection
+            .execute_batch(
+                "
+                BEGIN IMMEDIATE;
+                CREATE TABLE derivation_namespaces_new (
+                    wallet_id TEXT NOT NULL,
+                    profile TEXT NOT NULL CHECK (profile IN ('bip44-evm-secp256k1-v1',
+                                                             'bip44-solana-slip10-ed25519-v1',
+                                                             'bip84-bitcoin-secp256k1-v1')),
+                    role TEXT NOT NULL,
+                    account INTEGER NOT NULL CHECK (account >= 0),
+                    next_index INTEGER NOT NULL CHECK (next_index >= 0),
+                    maximum_children INTEGER NOT NULL CHECK (maximum_children >= 1),
+                    PRIMARY KEY (wallet_id, profile, role, account)
+                );
+                INSERT INTO derivation_namespaces_new
+                    (wallet_id, profile, role, account, next_index, maximum_children)
+                SELECT wallet_id, profile, role, account, next_index, maximum_children
+                FROM derivation_namespaces;
+                DROP TABLE derivation_namespaces;
+                ALTER TABLE derivation_namespaces_new RENAME TO derivation_namespaces;
+                COMMIT;
+                ",
             )
             .map_err(storage)?;
     }
@@ -355,7 +396,7 @@ fn ensure_namespace(
     role: &str,
     account: u32,
 ) -> Result<(), ProtocolError> {
-    if !matches!(profile, PROFILE_EVM | PROFILE_SOLANA) {
+    if !matches!(profile, PROFILE_EVM | PROFILE_SOLANA | PROFILE_BITCOIN) {
         return Err(invalid("unknown derivation profile"));
     }
     transaction
@@ -443,10 +484,28 @@ pub fn next_account_number(
             |row| row.get(0),
         )
         .map_err(storage)?;
+    let bitcoin_highest: Option<i64> = connection
+        .query_row(
+            "SELECT MAX(account) FROM derivation_allocations
+              WHERE wallet_id = ?1 AND profile = ?2",
+            rusqlite::params![wallet_id.as_str(), PROFILE_BITCOIN],
+            |row| row.get(0),
+        )
+        .map_err(storage)?;
+    let bitcoin_tombstone_next: Option<i64> = connection
+        .query_row(
+            "SELECT MAX(account) + 1 FROM derivation_tombstones
+              WHERE wallet_id = ?1 AND profile = ?2",
+            rusqlite::params![wallet_id.as_str(), PROFILE_BITCOIN],
+            |row| row.get(0),
+        )
+        .map_err(storage)?;
     let next = evm_next
         .unwrap_or(0)
         .max(evm_tombstone_next.unwrap_or(0))
-        .max(solana_highest.map_or(0, |highest| highest + 1));
+        .max(solana_highest.map_or(0, |highest| highest + 1))
+        .max(bitcoin_highest.map_or(0, |highest| highest + 1))
+        .max(bitcoin_tombstone_next.unwrap_or(0));
     u32::try_from(next)
         .ok()
         .filter(|next| *next < (1_u32 << 31))
@@ -556,8 +615,8 @@ pub fn prepare_allocation_at(
         // every prior lifecycle, including retired and tombstoned rows. This
         // decision belongs in the authoritative registry transaction; an
         // active-only public projection cannot safely choose it.
-        None if profile == PROFILE_SOLANA => {
-            let highest: Option<i64> = transaction
+        None if matches!(profile, PROFILE_SOLANA | PROFILE_BITCOIN) => {
+            let highest_alloc: Option<i64> = transaction
                 .query_row(
                     "SELECT MAX(account) FROM derivation_allocations
                       WHERE wallet_id = ?1 AND profile = ?2",
@@ -565,13 +624,25 @@ pub fn prepare_allocation_at(
                     |row| row.get(0),
                 )
                 .map_err(storage)?;
+            let highest_tombstone: Option<i64> = transaction
+                .query_row(
+                    "SELECT MAX(account) FROM derivation_tombstones
+                      WHERE wallet_id = ?1 AND profile = ?2",
+                    rusqlite::params![wallet_id.as_str(), profile],
+                    |row| row.get(0),
+                )
+                .map_err(storage)?;
+            let highest = match (highest_alloc, highest_tombstone) {
+                (Some(a), Some(b)) => Some(a.max(b)),
+                (a, b) => a.or(b),
+            };
             match highest {
                 None => 0,
                 Some(highest) if highest < i64::from((1_u32 << 31) - 1) => (highest as u32) + 1,
                 Some(_) => {
                     return Err(ProtocolError::new(
                         ProtocolErrorCode::LimitExceededOperations,
-                        "Solana derivation account namespace is exhausted",
+                        "derivation account namespace is exhausted",
                     ));
                 }
             }
@@ -1154,13 +1225,14 @@ fn resolve_canonical_path(
     match profile {
         PROFILE_EVM => Ok(format!("m/44'/60'/{account}'/0/{index}")),
         PROFILE_SOLANA => Ok(format!("m/44'/501'/{account}'/0'")),
+        PROFILE_BITCOIN => Ok(format!("m/84'/0'/{account}'/0/0")),
         _ => Err(invalid("unknown derivation profile")),
     }
 }
 
 fn key_spec_for_profile(profile: &str) -> Result<&'static str, ProtocolError> {
     match profile {
-        PROFILE_EVM => Ok("secp256k1"),
+        PROFILE_EVM | PROFILE_BITCOIN => Ok("secp256k1"),
         PROFILE_SOLANA => Ok("ed25519"),
         _ => Err(invalid("unknown derivation profile")),
     }
