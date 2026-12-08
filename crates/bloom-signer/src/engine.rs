@@ -845,7 +845,7 @@ impl SignerEngine {
         let storage_version: u32 = connection
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .map_err(storage)?;
-        if storage_version > 2 {
+        if storage_version > 3 {
             return Err(error(
                 ProtocolErrorCode::ServiceUnavailable,
                 "Signer storage schema is newer than this binary",
@@ -1078,11 +1078,12 @@ impl SignerEngine {
                 [],
             )
             .map_err(storage)?;
-        // Baseline databases use SQLite user_version 0. Both 0 and the
-        // intermediate 1 marker migrate through the additive, receipt-safe
-        // schema above. Package release-state floor 2 fences old binaries.
+        // Baseline databases use SQLite user_version 0. Versions 0, 1, and 2
+        // migrate through the additive, receipt-safe schema above. Package
+        // release-state floor 3 fences 0.5.2 binaries that cannot decode the
+        // BIP-84 Bitcoin DerivationProfile persisted in enrollments.
         connection
-            .pragma_update(None, "user_version", 2)
+            .pragma_update(None, "user_version", 3)
             .map_err(storage)?;
         insert_trusted_audit_key(
             &mut audit_keys.historical_verifying_keys,
@@ -7817,8 +7818,8 @@ mod clock_tests {
         let version: u32 = connection
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 2);
-        connection.pragma_update(None, "user_version", 3).unwrap();
+        assert_eq!(version, 3);
+        connection.pragma_update(None, "user_version", 4).unwrap();
         drop(connection);
         assert_eq!(
             try_file_engine(&baseline).err().unwrap().code,

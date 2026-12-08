@@ -4751,6 +4751,100 @@ fn bip39_three_family_allocation_shares_one_number_chosen_by_signer() {
     );
 }
 
+#[test]
+fn bip39_bitcoin_only_allocation_uses_lowest_unused_bitcoin_account() {
+    let authenticator = VirtualAuthenticator::generate();
+    let (service, engine, _registry) = bip39_service(&authenticator);
+    let wallet_id = Token::new("bip39-wallet-btc-backfill").unwrap();
+    complete_bip39_registration(
+        &service,
+        &authenticator,
+        &wallet_id,
+        &operation("b2"),
+        10_000,
+    );
+    // Account 1 allocates EVM + Solana only, leaving Bitcoin account 1 unused.
+    complete_account_allocate_many(
+        &service,
+        &authenticator,
+        &wallet_id,
+        &operation("b3"),
+        vec![evm_request(None), solana_request(None)],
+        10_100,
+    );
+    // Account 2 allocates all three families, creating Bitcoin account 2.
+    complete_account_allocate_many(
+        &service,
+        &authenticator,
+        &wallet_id,
+        &operation("b4"),
+        vec![
+            evm_request(None),
+            solana_request(None),
+            bitcoin_request(None),
+        ],
+        10_200,
+    );
+    // A Bitcoin-only allocation must fill the lowest unused Bitcoin gap (1),
+    // not jump past account 2 to 3.
+    let (btc_backfill, _) = complete_account_allocate(
+        &service,
+        &authenticator,
+        &wallet_id,
+        &operation("b5"),
+        bitcoin_request(None),
+        10_300,
+    );
+    let descriptor = engine
+        .derived_account_descriptor(&btc_backfill.public_key_refs[0])
+        .unwrap()
+        .unwrap();
+    assert_eq!(descriptor.path, "m/84'/0'/1'/0/0");
+}
+
+#[test]
+fn bitcoin_key_approval_prepare_rejects_keccak_suite() {
+    let authenticator = VirtualAuthenticator::generate();
+    let (service, engine, _registry) = bip39_service(&authenticator);
+    let wallet_id = Token::new("bip39-wallet-btc-suite").unwrap();
+    let registered = complete_bip39_registration(
+        &service,
+        &authenticator,
+        &wallet_id,
+        &operation("b6"),
+        10_000,
+    );
+    let btc_key = registered
+        .public_key_refs
+        .iter()
+        .find(|key_ref| {
+            engine
+                .derived_account_descriptor(key_ref)
+                .unwrap()
+                .is_some_and(|d| d.derivation_profile == DerivationProfile::Bip84BitcoinSecp256k1V1)
+        })
+        .expect("registration must allocate a Bitcoin key")
+        .clone();
+    let mut keccak_terms = terms(btc_key);
+    keccak_terms.wallet_id = wallet_id;
+    keccak_terms.allowed_crypto_suites = vec![CryptoSuite::Secp256k1Keccak256Recoverable];
+    let err = service
+        .prepare_approval(
+            CeremonyPrepareRequest {
+                surface: bloom_signer_api::legacy_local_surface(),
+                activation_operation_id: operation("b7"),
+                terms: keccak_terms,
+                review_manifest_digest: digest("b8"),
+                exact_ordered_payload_digests: vec![digest("b9")],
+                exact_ordered_hashes: vec![digest("ba")],
+                replacement_approval_id: None,
+            },
+            10_100,
+        )
+        .expect_err("Bitcoin key must reject Keccak at approval prepare");
+    assert_eq!(err.code, ProtocolErrorCode::SuiteNotAllowed);
+}
+
 fn paths_by_family(engine: &SignerEngine, result: &CustodyResult) -> (String, String) {
     let mut evm = None;
     let mut solana = None;

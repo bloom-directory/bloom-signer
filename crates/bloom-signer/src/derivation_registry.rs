@@ -502,39 +502,52 @@ pub fn next_account_number(
 }
 
 /// Return the lowest unused Bitcoin account number for `wallet_id`, starting
-/// at 0 even if EVM or Solana accounts already exist on the wallet.
+/// at 0 even if EVM, Solana, or higher-numbered Bitcoin accounts already exist
+/// on the wallet.
 pub fn next_bitcoin_account_number(
     connection: &Connection,
     wallet_id: &Token,
 ) -> Result<u32, ProtocolError> {
-    let bitcoin_highest: Option<i64> = connection
-        .query_row(
-            "SELECT MAX(account) FROM derivation_allocations
-              WHERE wallet_id = ?1 AND profile = ?2",
-            rusqlite::params![wallet_id.as_str(), PROFILE_BITCOIN],
-            |row| row.get(0),
-        )
-        .map_err(storage)?;
-    let bitcoin_tombstone_next: Option<i64> = connection
-        .query_row(
-            "SELECT MAX(account) + 1 FROM derivation_tombstones
-              WHERE wallet_id = ?1 AND profile = ?2",
-            rusqlite::params![wallet_id.as_str(), PROFILE_BITCOIN],
-            |row| row.get(0),
-        )
-        .map_err(storage)?;
-    let next = bitcoin_highest
-        .map_or(0, |highest| highest + 1)
-        .max(bitcoin_tombstone_next.unwrap_or(0));
-    u32::try_from(next)
-        .ok()
-        .filter(|next| *next < (1_u32 << 31))
-        .ok_or_else(|| {
+    let mut used = std::collections::HashSet::<u32>::new();
+    {
+        let mut stmt = connection
+            .prepare(
+                "SELECT account FROM derivation_allocations
+                  WHERE wallet_id = ?1 AND profile = ?2
+                 UNION
+                 SELECT account FROM derivation_tombstones
+                  WHERE wallet_id = ?1 AND profile = ?2",
+            )
+            .map_err(storage)?;
+        let rows = stmt
+            .query_map(
+                rusqlite::params![wallet_id.as_str(), PROFILE_BITCOIN],
+                |row| row.get::<_, i64>(0),
+            )
+            .map_err(storage)?;
+        for row in rows {
+            let value = row.map_err(storage)?;
+            if let Ok(account) = u32::try_from(value) {
+                used.insert(account);
+            }
+        }
+    }
+    let mut candidate: u32 = 0;
+    while used.contains(&candidate) {
+        candidate = candidate.checked_add(1).ok_or_else(|| {
             ProtocolError::new(
                 ProtocolErrorCode::LimitExceededOperations,
                 "account number space is exhausted",
             )
-        })
+        })?;
+    }
+    if candidate >= (1_u32 << 31) {
+        return Err(ProtocolError::new(
+            ProtocolErrorCode::LimitExceededOperations,
+            "account number space is exhausted",
+        ));
+    }
+    Ok(candidate)
 }
 
 /// Record that `(account, index)` is a BIP-32 invalid child so no later
