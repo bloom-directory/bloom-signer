@@ -14,7 +14,7 @@ resolver = "3"
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.89"
+rust-version = "1.94.1"
 license = "MIT"
 # Internal crates. None of these is published: they carry the Signer's key
 # handling, and an accidental `cargo publish` would put it on crates.io.
@@ -31,21 +31,13 @@ bloom-service-activation = { git = "https://github.com/bloom-directory/bloom-ser
 bloom-service-observability = { git = "https://github.com/bloom-directory/bloom-service-runtime.git", rev = "49fbea461b9a58889b8b08be0c0c851f31fdafd2" }
 bloom-trusted-time = { git = "https://github.com/bloom-directory/bloom-service-runtime.git", rev = "49fbea461b9a58889b8b08be0c0c851f31fdafd2" }
 bloom-platform-containment = { git = "https://github.com/bloom-directory/bloom-service-runtime.git", rev = "49fbea461b9a58889b8b08be0c0c851f31fdafd2" }
-aws-config = { version = "=1.8.1", default-features = false, features = ["rt-tokio", "rustls"] }
+aws-config = { version = "1.14", default-features = false, features = ["rt-tokio", "rustls"] }
 aws-credential-types = "1"
-# Exact AWS service pins date from the old Rust 1.85 floor. Some newer
-# releases also fit the current 1.89 floor (up to aws-config 1.8.13,
-# aws-sdk-kms 1.99 and aws-sdk-sts 1.97); later ones need Rust 1.91 or newer.
-# Moving to them is a separate dependency update.
-#
-# `default-features = false` is deliberate. These SDKs default to their
-# `rustls` feature, which despite the name selects the *legacy* TLS stack
-# (aws-smithy-runtime/tls-rustls -> legacy-rustls-ring + hyper-0.14, i.e.
-# rustls 0.21 and h2 0.3). `default-https-client` selects the current one
-# (rustls 0.23 + aws-lc-rs). Both reach the same endpoints; only the second
-# is still maintained.
-aws-sdk-kms = { version = "=1.96.0", default-features = false, features = ["default-https-client", "rt-tokio"] }
-aws-sdk-sts = { version = "=1.94.0", default-features = false, features = ["default-https-client", "rt-tokio"] }
+# `default-features = false` keeps the AWS SDK clients on `default-https-client`
+# (rustls 0.23 + aws-lc-rs) and avoids pulling optional features (such as SSO or
+# sigv4a) that Signer does not use.
+aws-sdk-kms = { version = "1.136", default-features = false, features = ["default-https-client", "rt-tokio"] }
+aws-sdk-sts = { version = "1.133", default-features = false, features = ["default-https-client", "rt-tokio"] }
 aws-smithy-runtime-api = "1"
 aws-smithy-types = "1"
 aws-types = "1"
