@@ -193,7 +193,7 @@ fn records_are_independent_encrypted_records_with_private_scoped_output() {
 }
 
 #[test]
-fn only_the_document_number_is_released_to_the_agent_page() {
+fn approved_person_document_fields_are_released_to_the_agent_page() {
     let cards = service();
     let auth = enroll(&cards);
     let p = cards
@@ -204,7 +204,7 @@ fn only_the_document_number_is_released_to_the_agent_page() {
         .unwrap();
     let recipient = HpkeRecipient::generate();
     let passport = vec![RecordField::GivenName, RecordField::DocumentExpiry];
-    let refused = cards
+    let agent_fill = cards
         .prepare(
             request(
                 3,
@@ -218,9 +218,11 @@ fn only_the_document_number_is_released_to_the_agent_page() {
             ),
             NOW + 4,
         )
-        .unwrap_err();
-    assert_eq!(refused.message, "this record cannot be shown to the agent");
-    // The private view may still fill them.
+        .unwrap();
+    cards
+        .cancel(&agent_fill.contribution.custody_operation_id, NOW + 4)
+        .unwrap();
+    // The private view may also fill them.
     let private_fill = cards
         .prepare(
             request(
