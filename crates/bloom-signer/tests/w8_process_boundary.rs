@@ -432,16 +432,29 @@ fn bip39_process_boundary_end_to_end() {
             &OperationId::new("10".repeat(32)).unwrap(),
             10_000,
         );
-        let (evm_child, solana_child) = (
+        let (evm_child, solana_child, bitcoin_child) = (
             registration.public_key_refs[0].clone(),
             registration.public_key_refs[1].clone(),
+            registration.public_key_refs[2].clone(),
         );
 
-        // Sign raw Ed25519 message through the backend (the service sign path
-        // resolves here) and verify against the frozen vector derivation.
+        // Sign a 32-byte BIP-143-shaped digest with the Bitcoin child through the backend.
         let backend = registry
             .get(&Token::new("local").unwrap(), &wallet_id)
             .unwrap();
+        let btc_digest = Digest32::new("22".repeat(32)).unwrap();
+        let btc_sig = futures::executor::block_on(backend.sign(BackendSignRequest {
+            provider_attempt_id: Digest32::new("12".repeat(32)).unwrap(),
+            key_ref: bitcoin_child.clone(),
+            crypto_suite: CryptoSuite::Secp256k1Sha256Recoverable,
+            input: BackendInput::Digest32 { digest: btc_digest },
+            deadline_ms: DecimalU64::new(1_000_000),
+        }))
+        .unwrap();
+        assert_eq!(btc_sig.encoding, SignatureEncoding::Secp256k1Recoverable65);
+
+        // Sign raw Ed25519 message through the backend (the service sign path
+        // resolves here) and verify against the frozen vector derivation.
         let message = b"solana-native-transfer-v1";
         let signature = futures::executor::block_on(backend.sign(BackendSignRequest {
             provider_attempt_id: Digest32::new("11".repeat(32)).unwrap(),
@@ -547,7 +560,7 @@ fn bip39_derived_account_list_and_ceremony_retire_are_restart_safe() {
         let solana_child = registration.public_key_refs[1].clone();
 
         let listed = engine.derived_account_descriptors(&wallet_id).unwrap();
-        assert_eq!(listed.len(), 2);
+        assert_eq!(listed.len(), 3);
         assert!(listed.iter().all(|descriptor| {
             descriptor.lifecycle == bloom_signer_api::AccountLifecycleState::Active
         }));
@@ -571,7 +584,7 @@ fn bip39_derived_account_list_and_ceremony_retire_are_restart_safe() {
     let (first_child, solana_child) = {
         let (service, engine, registry) = bip39_service(&db_path);
         let listed = engine.derived_account_descriptors(&wallet_id).unwrap();
-        assert_eq!(listed.len(), 2);
+        assert_eq!(listed.len(), 3);
         for descriptor in &listed {
             let public = futures::executor::block_on(
                 registry
@@ -601,8 +614,9 @@ fn bip39_derived_account_list_and_ceremony_retire_are_restart_safe() {
             40_200,
         );
         let after_retire = engine.derived_account_descriptors(&wallet_id).unwrap();
-        assert_eq!(after_retire.len(), 1);
-        assert_eq!(after_retire[0].key_ref, first_child);
+        assert_eq!(after_retire.len(), 2);
+        assert!(after_retire.iter().any(|d| d.key_ref == first_child));
+        assert!(after_retire.iter().all(|d| d.key_ref != solana_child));
         (first_child, solana_child)
     };
 
@@ -611,12 +625,11 @@ fn bip39_derived_account_list_and_ceremony_retire_are_restart_safe() {
         let (_service, engine, _registry) = bip39_service(&db_path);
         engine.derived_account_descriptors(&wallet_id).unwrap()
     };
-    assert_eq!(restarted.len(), 1);
-    assert_eq!(restarted[0].key_ref, first_child);
-    assert_eq!(
-        restarted[0].derivation_profile,
-        DerivationProfile::Bip44EvmSecp256k1V1
-    );
+    assert_eq!(restarted.len(), 2);
+    assert!(restarted.iter().any(|d| {
+        d.key_ref == first_child && d.derivation_profile == DerivationProfile::Bip44EvmSecp256k1V1
+    }));
+    assert!(restarted.iter().all(|d| d.key_ref != solana_child));
     let _ = solana_child;
 }
 
@@ -679,7 +692,7 @@ fn bip39_export_restore_round_trips_allocated_accounts() {
         let solana_child = registration.public_key_refs[1].clone();
 
         let expected = engine.derived_account_descriptors(&wallet_id).unwrap();
-        assert_eq!(expected.len(), 2);
+        assert_eq!(expected.len(), 3);
         assert!(expected.iter().any(|d| d.key_ref == evm_child));
         assert!(expected.iter().any(|d| d.key_ref == solana_child));
 
@@ -690,7 +703,7 @@ fn bip39_export_restore_round_trips_allocated_accounts() {
     // guarantees the enrollment and backend registry agree, so this must be
     // the full set rather than an empty placeholder.
     let registry = exported.derivation_registry.as_ref().unwrap();
-    assert_eq!(registry.allocated_keys.len(), 2);
+    assert_eq!(registry.allocated_keys.len(), 3);
     assert!(
         registry
             .allocated_keys
@@ -709,7 +722,7 @@ fn bip39_export_restore_round_trips_allocated_accounts() {
     // them byte-for-byte.
     let backend = exported.restore_local_backend(&wallet_id).unwrap();
     let restored_backup = backend.encrypted_backup().unwrap();
-    assert_eq!(restored_backup.derivation_registry.len(), 2);
+    assert_eq!(restored_backup.derivation_registry.len(), 3);
     let _ = expected;
 }
 
@@ -744,10 +757,10 @@ fn bip39_restored_wallet_signs_from_its_restored_derived_account() {
     let (_service, engine, registry) = bip39_service(&db_b);
     engine.restore_backup(&exported).unwrap();
 
-    // The descriptor projection round-trips: both children are listed with
+    // The descriptor projection round-trips: all three children are listed with
     // their original SPKI / fingerprint / lifecycle.
     let descriptors = engine.derived_account_descriptors(&wallet_id).unwrap();
-    assert_eq!(descriptors.len(), 2);
+    assert_eq!(descriptors.len(), 3);
     for (child, profile) in [
         (evm_child.clone(), DerivationProfile::Bip44EvmSecp256k1V1),
         (
@@ -989,7 +1002,7 @@ fn bip39_two_family_allocation_survives_restart_and_retires_per_child() {
         );
         assert_eq!(pair.public_key_refs.len(), 2);
         let listed = engine.derived_account_descriptors(&wallet_id).unwrap();
-        assert_eq!(listed.len(), 4);
+        assert_eq!(listed.len(), 5);
         let evm = pair
             .public_key_refs
             .iter()
@@ -1021,7 +1034,7 @@ fn bip39_two_family_allocation_survives_restart_and_retires_per_child() {
     {
         let (service, engine, _registry) = bip39_service(&db_path);
         let listed = engine.derived_account_descriptors(&wallet_id).unwrap();
-        assert_eq!(listed.len(), 4);
+        assert_eq!(listed.len(), 5);
         assert!(listed.iter().all(|descriptor| {
             descriptor.lifecycle == bloom_signer_api::AccountLifecycleState::Active
         }));
@@ -1038,7 +1051,7 @@ fn bip39_two_family_allocation_survives_restart_and_retires_per_child() {
             50_200,
         );
         let after = engine.derived_account_descriptors(&wallet_id).unwrap();
-        assert_eq!(after.len(), 3);
+        assert_eq!(after.len(), 4);
         assert!(after.iter().any(|d| d.key_ref == evm_child));
         assert!(after.iter().all(|d| d.key_ref != solana_child));
     }
@@ -1046,6 +1059,6 @@ fn bip39_two_family_allocation_survives_restart_and_retires_per_child() {
     // Second restart: the retirement holds and the EVM sibling is untouched.
     let (_service, engine, _registry) = bip39_service(&db_path);
     let listed = engine.derived_account_descriptors(&wallet_id).unwrap();
-    assert_eq!(listed.len(), 3);
+    assert_eq!(listed.len(), 4);
     assert!(listed.iter().any(|d| d.key_ref == evm_child));
 }

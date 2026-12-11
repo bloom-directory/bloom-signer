@@ -1504,6 +1504,19 @@ impl SignerCeremonyService {
                 "approval contains a suite unsupported by the exact backend",
             ));
         }
+        if let Some(bloom_signer_api::DerivationRef::Bip39Multicurve { profile, .. }) =
+            &request.terms.key_ref.derivation
+            && request
+                .terms
+                .allowed_crypto_suites
+                .iter()
+                .any(|suite| !profile.allowed_crypto_suites().contains(suite))
+        {
+            return Err(protocol(
+                ProtocolErrorCode::SuiteNotAllowed,
+                "approval contains a suite unsupported by the key's derivation profile",
+            ));
+        }
         let request_digest = canonical_digest(&request)?;
         if let Some(existing) = self.pending.lock().get(&request.activation_operation_id) {
             if existing.request_digest != request_digest {
@@ -3128,9 +3141,10 @@ impl SignerCeremonyService {
                             registration.wallet_id.clone(),
                         );
                         // D1: allocate the canonical initial EVM account
-                        // m/44'/60'/0'/0/0 and the canonical Solana child
-                        // inside the same apply. The root is never a signable
-                        // KeyRef, so both public_key_refs are allocated here.
+                        // m/44'/60'/0'/0/0, Solana child m/44'/501'/0'/0', and
+                        // Bitcoin child m/84'/0'/0'/0/0 inside the same apply.
+                        // The root is never a signable KeyRef, so all three
+                        // public_key_refs are allocated here.
                         let requests = [
                             bloom_signer_api::DerivedAccountRequest {
                                 derivation_profile:
@@ -3142,6 +3156,13 @@ impl SignerCeremonyService {
                                 derivation_profile:
                                     bloom_signer_api::DerivationProfile::Bip44SolanaSlip10Ed25519V1,
                                 requested_role: Token::new("solana-account").expect("static token"),
+                                account: None,
+                            },
+                            bloom_signer_api::DerivedAccountRequest {
+                                derivation_profile:
+                                    bloom_signer_api::DerivationProfile::Bip84BitcoinSecp256k1V1,
+                                requested_role: Token::new("bitcoin-account")
+                                    .expect("static token"),
                                 account: None,
                             },
                         ];
@@ -3721,10 +3742,21 @@ impl SignerCeremonyService {
         scope: &PetalKeyScope,
     ) -> Result<GenericCustodyOutcome, ProtocolError> {
         let (namespace_id, canonical_prefix) = match root.key_spec {
-            bloom_signer_api::KeySpec::Secp256k1 => (
-                Token::new(PETAL_SUBKEY_NAMESPACE).expect("static token"),
-                PETAL_SUBKEY_PREFIX.to_owned(),
-            ),
+            bloom_signer_api::KeySpec::Secp256k1 => {
+                if let Some(bloom_signer_api::DerivationRef::Bip39Multicurve { profile, .. }) =
+                    &root.derivation
+                    && *profile != bloom_signer_api::DerivationProfile::Bip44EvmSecp256k1V1
+                {
+                    return Err(protocol(
+                        ProtocolErrorCode::BackendInvalidRequest,
+                        "secp256k1 Petal keys require an EVM account parent",
+                    ));
+                }
+                (
+                    Token::new(PETAL_SUBKEY_NAMESPACE).expect("static token"),
+                    PETAL_SUBKEY_PREFIX.to_owned(),
+                )
+            }
             bloom_signer_api::KeySpec::Ed25519 => {
                 let Some(bloom_signer_api::DerivationRef::Bip39Multicurve {
                     profile: bloom_signer_api::DerivationProfile::Bip44SolanaSlip10Ed25519V1,

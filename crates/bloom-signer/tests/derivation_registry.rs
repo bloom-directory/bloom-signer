@@ -1143,3 +1143,58 @@ fn next_account_number_spans_both_families_and_counts_dead_paths() {
         .unwrap();
     assert_eq!(retired, ("RETIRED".to_owned(), 7));
 }
+
+#[test]
+fn migration_rebuilds_legacy_two_profile_check_constraint_and_preserves_rows() {
+    let mut connection = Connection::open_in_memory().unwrap();
+    connection
+        .execute_batch(
+            "CREATE TABLE derivation_namespaces (
+                wallet_id TEXT NOT NULL,
+                profile TEXT NOT NULL CHECK (profile IN ('bip44-evm-secp256k1-v1',
+                                                         'bip44-solana-slip10-ed25519-v1')),
+                role TEXT NOT NULL,
+                account INTEGER NOT NULL CHECK (account >= 0),
+                next_index INTEGER NOT NULL CHECK (next_index >= 0),
+                maximum_children INTEGER NOT NULL CHECK (maximum_children >= 1),
+                PRIMARY KEY (wallet_id, profile, role, account)
+            );
+            INSERT INTO derivation_namespaces
+                (wallet_id, profile, role, account, next_index, maximum_children)
+            VALUES ('legacy-wallet', 'bip44-evm-secp256k1-v1', 'account', 0, 1, 1000);",
+        )
+        .unwrap();
+
+    registry::migrate(&connection).unwrap();
+
+    let preserved: i64 = connection
+        .query_row(
+            "SELECT next_index FROM derivation_namespaces
+              WHERE wallet_id = 'legacy-wallet' AND profile = 'bip44-evm-secp256k1-v1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(preserved, 1);
+
+    let wallet = Token::new("legacy-wallet").unwrap();
+    assert_eq!(
+        registry::next_bitcoin_account_number(&connection, &wallet).unwrap(),
+        0,
+        "an existing wallet with EVM/Solana accounts still gets Bitcoin account 0 first"
+    );
+    let noop = |_: &rusqlite::Transaction<'_>, _: &str, _: serde_json::Value| Ok(());
+    let prepared = registry::prepare_allocation(
+        &mut connection,
+        &wallet,
+        registry::PROFILE_BITCOIN,
+        registry::ROLE_BITCOIN_ACCOUNT,
+        Some(0),
+        "op-btc-0",
+        |_, _| false,
+        1_000,
+        &noop,
+    )
+    .unwrap();
+    assert_eq!(prepared.path, "m/84'/0'/0'/0/0");
+}

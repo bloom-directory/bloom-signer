@@ -934,12 +934,20 @@ impl LocalSignerBackend {
             }
             DerivationRef::Bip39Multicurve { profile, path, .. } => {
                 let (account, index) = parse_bip39_path(profile, &path)?;
-                if profile != DerivationProfile::Bip44EvmSecp256k1V1 {
-                    return Err(BackendError::InvalidRequest);
-                }
                 let seed = self.bip39_seed()?;
-                let derived = bloom_signer_derive::derive_evm_account(&seed, account, index)
-                    .map_err(|_| BackendError::DefinitiveRejected)?;
+                let derived = match profile {
+                    DerivationProfile::Bip44EvmSecp256k1V1 => {
+                        bloom_signer_derive::derive_evm_account(&seed, account, index)
+                            .map_err(|_| BackendError::DefinitiveRejected)?
+                    }
+                    DerivationProfile::Bip84BitcoinSecp256k1V1 => {
+                        bloom_signer_derive::derive_bitcoin_account(&seed, account)
+                            .map_err(|_| BackendError::DefinitiveRejected)?
+                    }
+                    DerivationProfile::Bip44SolanaSlip10Ed25519V1 => {
+                        return Err(BackendError::InvalidRequest);
+                    }
+                };
                 if derived.fingerprint != key_ref.public_key_fingerprint.to_bytes() {
                     return Err(BackendError::DefinitiveRejected);
                 }
@@ -1102,23 +1110,22 @@ impl LocalSignerBackend {
             return Err(BackendError::InvalidRequest);
         };
         let (account, index) = parse_bip39_path(*profile, path)?;
-        let (spki, suites) = match profile {
+        let spki = match profile {
             DerivationProfile::Bip44EvmSecp256k1V1 => {
-                let derived = bloom_signer_derive::derive_evm_account(seed, account, index)
-                    .map_err(|_| BackendError::DefinitiveRejected)?;
-                (
-                    derived.spki_der,
-                    vec![
-                        CryptoSuite::Secp256k1Keccak256Recoverable,
-                        CryptoSuite::Secp256k1Sha256Recoverable,
-                    ],
-                )
+                bloom_signer_derive::derive_evm_account(seed, account, index)
+                    .map_err(|_| BackendError::DefinitiveRejected)?
+                    .spki_der
             }
             DerivationProfile::Bip44SolanaSlip10Ed25519V1 => {
-                let derived = derive_solana_key_for_path(seed, account, index, path)?;
-                (derived.spki_der, vec![CryptoSuite::Ed25519Message])
+                derive_solana_key_for_path(seed, account, index, path)?.spki_der
+            }
+            DerivationProfile::Bip84BitcoinSecp256k1V1 => {
+                bloom_signer_derive::derive_bitcoin_account(seed, account)
+                    .map_err(|_| BackendError::DefinitiveRejected)?
+                    .spki_der
             }
         };
+        let suites = profile.allowed_crypto_suites().to_vec();
         let fingerprint = Digest32::from_bytes(Sha256::digest(&spki).into());
         if fingerprint != key_ref.public_key_fingerprint {
             return Err(BackendError::DefinitiveRejected);
@@ -1276,6 +1283,14 @@ impl SignerBackend for LocalSignerBackend {
                 || !self
                     .capabilities()
                     .supported_crypto_suites
+                    .contains(&request.crypto_suite)
+            {
+                return Err(BackendError::Unsupported);
+            }
+            if let Some(DerivationRef::Bip39Multicurve { profile, .. }) =
+                &request.key_ref.derivation
+                && !profile
+                    .allowed_crypto_suites()
                     .contains(&request.crypto_suite)
             {
                 return Err(BackendError::Unsupported);
@@ -1486,6 +1501,17 @@ fn parse_bip39_path(profile: DerivationProfile, path: &str) -> Result<(u32, u32)
             let account = tail
                 .strip_suffix("/0'")
                 .and_then(|value| value.strip_suffix('\''))
+                .and_then(|value| value.parse::<u32>().ok())
+                .filter(|value| *value < (1 << 31))
+                .ok_or(BackendError::InvalidRequest)?;
+            Ok((account, 0))
+        }
+        DerivationProfile::Bip84BitcoinSecp256k1V1 => {
+            let tail = path
+                .strip_prefix("m/84'/0'/")
+                .ok_or(BackendError::InvalidRequest)?;
+            let account = tail
+                .strip_suffix("'/0/0")
                 .and_then(|value| value.parse::<u32>().ok())
                 .filter(|value| *value < (1 << 31))
                 .ok_or(BackendError::InvalidRequest)?;

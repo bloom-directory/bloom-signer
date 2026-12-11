@@ -845,7 +845,7 @@ impl SignerEngine {
         let storage_version: u32 = connection
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .map_err(storage)?;
-        if storage_version > 2 {
+        if storage_version > 3 {
             return Err(error(
                 ProtocolErrorCode::ServiceUnavailable,
                 "Signer storage schema is newer than this binary",
@@ -1078,11 +1078,12 @@ impl SignerEngine {
                 [],
             )
             .map_err(storage)?;
-        // Baseline databases use SQLite user_version 0. Both 0 and the
-        // intermediate 1 marker migrate through the additive, receipt-safe
-        // schema above. Package release-state floor 2 fences old binaries.
+        // Baseline databases use SQLite user_version 0. Versions 0, 1, and 2
+        // migrate through the additive, receipt-safe schema above. Package
+        // release-state floor 3 fences 0.5.2 binaries that cannot decode the
+        // BIP-84 Bitcoin DerivationProfile persisted in enrollments.
         connection
-            .pragma_update(None, "user_version", 2)
+            .pragma_update(None, "user_version", 3)
             .map_err(storage)?;
         insert_trusted_audit_key(
             &mut audit_keys.historical_verifying_keys,
@@ -2879,21 +2880,41 @@ impl SignerEngine {
                 ordered.sort_by_key(|request| match request.derivation_profile {
                     DerivationProfile::Bip44EvmSecp256k1V1 => 0,
                     DerivationProfile::Bip44SolanaSlip10Ed25519V1 => 1,
+                    DerivationProfile::Bip84BitcoinSecp256k1V1 => 2,
                 });
 
                 let mut connection = self.connection.lock();
-                let mut number =
-                    crate::derivation_registry::next_account_number(&connection, wallet_id)?;
-                // A BIP-32 invalid EVM child at the chosen number is tombstoned
-                // exactly as the ordinary allocator would record it, and the
-                // next number is taken for both families.
-                if ordered.iter().any(|request| {
+                let mut number = if ordered.len() == 1
+                    && ordered[0].derivation_profile == DerivationProfile::Bip84BitcoinSecp256k1V1
+                {
+                    crate::derivation_registry::next_bitcoin_account_number(&connection, wallet_id)?
+                } else {
+                    crate::derivation_registry::next_account_number(&connection, wallet_id)?
+                };
+                // A BIP-32 invalid secp256k1 child (EVM or Bitcoin) at the
+                // chosen number is tombstoned and the next number is taken for
+                // all requested families.
+                let needs_evm = ordered.iter().any(|request| {
                     request.derivation_profile == DerivationProfile::Bip44EvmSecp256k1V1
-                }) {
-                    while matches!(
-                        bloom_signer_derive::derive_evm_account(&seed, 0, number),
-                        Err(bloom_signer_derive::Secp256k1DeriveError::InvalidChild)
-                    ) {
+                });
+                let needs_bitcoin = ordered.iter().any(|request| {
+                    request.derivation_profile == DerivationProfile::Bip84BitcoinSecp256k1V1
+                });
+                loop {
+                    let evm_invalid = needs_evm
+                        && matches!(
+                            bloom_signer_derive::derive_evm_account(&seed, 0, number),
+                            Err(bloom_signer_derive::Secp256k1DeriveError::InvalidChild)
+                        );
+                    let bitcoin_invalid = needs_bitcoin
+                        && matches!(
+                            bloom_signer_derive::derive_bitcoin_account(&seed, number),
+                            Err(bloom_signer_derive::Secp256k1DeriveError::InvalidChild)
+                        );
+                    if !evm_invalid && !bitcoin_invalid {
+                        break;
+                    }
+                    if evm_invalid {
                         crate::derivation_registry::record_invalid_child_tombstone(
                             &connection,
                             wallet_id,
@@ -2903,13 +2924,24 @@ impl SignerEngine {
                             number,
                             now_ms,
                         )?;
-                        number = number.checked_add(1).ok_or_else(|| {
-                            error(
-                                ProtocolErrorCode::LimitExceededOperations,
-                                "account number space is exhausted",
-                            )
-                        })?;
                     }
+                    if bitcoin_invalid {
+                        crate::derivation_registry::record_invalid_child_tombstone(
+                            &connection,
+                            wallet_id,
+                            crate::derivation_registry::PROFILE_BITCOIN,
+                            crate::derivation_registry::ROLE_BITCOIN_ACCOUNT,
+                            number,
+                            0,
+                            now_ms,
+                        )?;
+                    }
+                    number = number.checked_add(1).ok_or_else(|| {
+                        error(
+                            ProtocolErrorCode::LimitExceededOperations,
+                            "account number space is exhausted",
+                        )
+                    })?;
                 }
 
                 let mut activated: Vec<ActivatedChild> = Vec::with_capacity(ordered.len());
@@ -2918,6 +2950,7 @@ impl SignerEngine {
                         family_operation_id(custody_operation_id, request.derivation_profile);
                     let target = match request.derivation_profile {
                         DerivationProfile::Bip44EvmSecp256k1V1 => (None, Some(number)),
+                        DerivationProfile::Bip84BitcoinSecp256k1V1 => (Some(number), None),
                         DerivationProfile::Bip44SolanaSlip10Ed25519V1 => (Some(number), None),
                     };
                     let pinned = DerivedAccountRequest {
@@ -3055,6 +3088,10 @@ impl SignerEngine {
                 ),
                 // SLIP-10 Ed25519 clamps its scalar and has no invalid-child case.
                 DerivationProfile::Bip44SolanaSlip10Ed25519V1 => false,
+                DerivationProfile::Bip84BitcoinSecp256k1V1 => matches!(
+                    bloom_signer_derive::derive_bitcoin_account(seed, candidate_account),
+                    Err(bloom_signer_derive::Secp256k1DeriveError::InvalidChild)
+                ),
             },
             now_ms,
             &audit,
@@ -3085,6 +3122,18 @@ impl SignerEngine {
                     derived.spki_der,
                     KeySpec::Ed25519,
                     PublicKeyEncoding::Ed25519SpkiDer,
+                )
+            }
+            DerivationProfile::Bip84BitcoinSecp256k1V1 => {
+                let derived =
+                    bloom_signer_derive::derive_bitcoin_account(seed, reservation.account)
+                        .map_err(|cause| {
+                            error(ProtocolErrorCode::BackendInvalidRequest, cause.to_string())
+                        })?;
+                (
+                    derived.spki_der,
+                    KeySpec::Secp256k1,
+                    PublicKeyEncoding::Secp256k1SpkiDer,
                 )
             }
         };
@@ -3166,15 +3215,7 @@ impl SignerEngine {
                 path: public.path.clone(),
             }),
         };
-        let supported_crypto_suites = match profile {
-            DerivationProfile::Bip44EvmSecp256k1V1 => vec![
-                bloom_signer_api::CryptoSuite::Secp256k1Keccak256Recoverable,
-                bloom_signer_api::CryptoSuite::Secp256k1Sha256Recoverable,
-            ],
-            DerivationProfile::Bip44SolanaSlip10Ed25519V1 => {
-                vec![bloom_signer_api::CryptoSuite::Ed25519Message]
-            }
-        };
+        let supported_crypto_suites = profile.allowed_crypto_suites().to_vec();
         let canonical_public_key = Base64UrlBytes::from_bytes(&spki_der);
         let description = bloom_signer_backend_api::KeyDescription {
             key_ref: key_ref.clone(),
@@ -3356,14 +3397,7 @@ impl SignerEngine {
             )?),
             public_key_encoding: encoding,
             public_key_fingerprint: fingerprint,
-            supported_crypto_suites: if key_spec == KeySpec::Secp256k1 {
-                vec![
-                    bloom_signer_api::CryptoSuite::Secp256k1Keccak256Recoverable,
-                    bloom_signer_api::CryptoSuite::Secp256k1Sha256Recoverable,
-                ]
-            } else {
-                vec![bloom_signer_api::CryptoSuite::Ed25519Message]
-            },
+            supported_crypto_suites: profile.allowed_crypto_suites().to_vec(),
             lifecycle,
         }))
     }
@@ -7725,6 +7759,7 @@ fn profile_id(profile: DerivationProfile) -> &'static str {
     match profile {
         DerivationProfile::Bip44EvmSecp256k1V1 => "bip44-evm-secp256k1-v1",
         DerivationProfile::Bip44SolanaSlip10Ed25519V1 => "bip44-solana-slip10-ed25519-v1",
+        DerivationProfile::Bip84BitcoinSecp256k1V1 => "bip84-bitcoin-secp256k1-v1",
     }
 }
 
@@ -7783,8 +7818,8 @@ mod clock_tests {
         let version: u32 = connection
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 2);
-        connection.pragma_update(None, "user_version", 3).unwrap();
+        assert_eq!(version, 3);
+        connection.pragma_update(None, "user_version", 4).unwrap();
         drop(connection);
         assert_eq!(
             try_file_engine(&baseline).err().unwrap().code,
