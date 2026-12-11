@@ -653,7 +653,9 @@ impl CardCeremonies {
                     )
                     .optional()
                     .map_err(storage)?
-                    .ok_or_else(|| error(ProtocolErrorCode::ApprovalNotFound, "record not found"))?;
+                    .ok_or_else(|| {
+                        error(ProtocolErrorCode::ApprovalNotFound, "record not found")
+                    })?;
                 let public: RecordPublic = serde_json::from_str(&public).map_err(malformed)?;
                 if public.kind == RecordKind::Login {
                     return Err(error(
