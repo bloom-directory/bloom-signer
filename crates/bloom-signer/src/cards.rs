@@ -333,6 +333,14 @@ fn check_fill(
             "record is saved for another site",
         ));
     }
+    // The approval page shows a login's website only, so no other frame may
+    // receive it.
+    if public.kind == RecordKind::Login && scope.frame_origins != [scope.origin.clone()] {
+        return Err(error(
+            ProtocolErrorCode::BackendInvalidRequest,
+            "a login is filled only on its own site",
+        ));
+    }
     // Checkout hides a document number from the agent after typing it. The
     // other document fields are too short to hide, so they stay private.
     if agent_visible

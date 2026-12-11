@@ -345,6 +345,18 @@ fn a_login_is_released_only_to_its_site_and_never_to_the_agent() {
         )
         .unwrap_err();
     assert_eq!(elsewhere.message, "record is saved for another site");
+    let mut framed = fill(
+        "shop",
+        "https://shop.example",
+        both.clone(),
+        &recipient,
+        false,
+    );
+    if let CardEffect::FillRecord { scope, .. } = &mut framed {
+        scope.frame_origins.push("https://evil.example".into());
+    }
+    let framed = cards.prepare(request(3, framed), NOW + 4).unwrap_err();
+    assert_eq!(framed.message, "a login is filled only on its own site");
     let shown = cards
         .prepare(
             request(
