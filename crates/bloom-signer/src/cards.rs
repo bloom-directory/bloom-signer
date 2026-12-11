@@ -359,6 +359,21 @@ fn check_fill(
     Ok(())
 }
 
+/// Build and check the `FillScope` enforced for each record in a checkout bundle.
+fn bundle_fill_scope(public: &RecordPublic, shop_origin: &str) -> Result<FillScope, ProtocolError> {
+    let scope = FillScope {
+        origin: shop_origin.to_owned(),
+        frame_origins: vec![shop_origin.to_owned()],
+        document_binding: Digest32::from_bytes([0; 32]),
+        fields: public.fields.clone(),
+    };
+    scope.validate()?;
+    // CheckoutBundle fills records onto the agent-visible shopping page, so
+    // `agent_visible` is true (refusing logins while enforcing origin/frame scope).
+    check_fill(public, &scope, true)?;
+    Ok(scope)
+}
+
 impl CardCeremonies {
     pub fn new(key: SigningKey, key_id: Token, origin: String) -> Result<Self, ProtocolError> {
         Ok(Self {
@@ -650,7 +665,12 @@ impl CardCeremonies {
                 .map_err(storage)?,
             None => true,
         };
-        if let CardEffect::CheckoutBundle { record_ids, .. } = &request.effect {
+        if let CardEffect::CheckoutBundle {
+            record_ids,
+            shop_origin,
+            ..
+        } = &request.effect
+        {
             for record_id in record_ids {
                 let public: String = state
                     .db
@@ -665,12 +685,7 @@ impl CardCeremonies {
                         error(ProtocolErrorCode::ApprovalNotFound, "record not found")
                     })?;
                 let public: RecordPublic = serde_json::from_str(&public).map_err(malformed)?;
-                if public.kind == RecordKind::Login {
-                    return Err(error(
-                        ProtocolErrorCode::BackendInvalidRequest,
-                        "logins cannot be included in a checkout bundle",
-                    ));
-                }
+                bundle_fill_scope(&public, shop_origin)?;
             }
         }
         if let CardEffect::FillRecord { record_id, .. } | CardEffect::DeleteRecord { record_id } =
@@ -1249,6 +1264,7 @@ impl CardCeremonies {
             CardEffect::CheckoutBundle {
                 card_id,
                 record_ids,
+                shop_origin,
                 recipient_key,
                 ..
             } => {
@@ -1298,12 +1314,7 @@ impl CardCeremonies {
                             error(ProtocolErrorCode::ApprovalNotFound, "record not found")
                         })?;
                     let public: RecordPublic = serde_json::from_str(&public).map_err(malformed)?;
-                    if public.kind == RecordKind::Login {
-                        return Err(error(
-                            ProtocolErrorCode::BackendInvalidRequest,
-                            "logins cannot be included in a checkout bundle",
-                        ));
-                    }
+                    let scope = bundle_fill_scope(&public, shop_origin)?;
                     let blob: EncryptedBlob = serde_json::from_str(&raw).map_err(malformed)?;
                     let pt = Zeroizing::new(decrypt(
                         &key,
@@ -1314,10 +1325,14 @@ impl CardCeremonies {
                         serde_json::from_slice(&pt).map_err(malformed)?;
                     record.validate(public.kind)?;
                     let mut fields = std::collections::BTreeMap::new();
-                    for field in &public.fields {
-                        if let Some(value) = record.value(*field) {
-                            fields.insert(*field, Zeroizing::new(value.to_owned()));
-                        }
+                    for field in &scope.fields {
+                        let value = record.value(*field).ok_or_else(|| {
+                            error(
+                                ProtocolErrorCode::BackendInvalidRequest,
+                                "requested record field is missing",
+                            )
+                        })?;
+                        fields.insert(*field, Zeroizing::new(value.to_owned()));
                     }
                     records.insert(record_id.as_str().to_owned(), fields);
                 }
