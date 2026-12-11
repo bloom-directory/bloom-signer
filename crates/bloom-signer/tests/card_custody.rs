@@ -193,7 +193,7 @@ fn records_are_independent_encrypted_records_with_private_scoped_output() {
 }
 
 #[test]
-fn only_the_document_number_is_released_to_the_agent_page() {
+fn approved_person_document_fields_are_released_to_the_agent_page() {
     let cards = service();
     let auth = enroll(&cards);
     let p = cards
@@ -204,7 +204,7 @@ fn only_the_document_number_is_released_to_the_agent_page() {
         .unwrap();
     let recipient = HpkeRecipient::generate();
     let passport = vec![RecordField::GivenName, RecordField::DocumentExpiry];
-    let refused = cards
+    let agent_fill = cards
         .prepare(
             request(
                 3,
@@ -218,9 +218,11 @@ fn only_the_document_number_is_released_to_the_agent_page() {
             ),
             NOW + 4,
         )
-        .unwrap_err();
-    assert_eq!(refused.message, "this record cannot be shown to the agent");
-    // The private view may still fill them.
+        .unwrap();
+    cards
+        .cancel(&agent_fill.contribution.custody_operation_id, NOW + 4)
+        .unwrap();
+    // The private view may also fill them.
     let private_fill = cards
         .prepare(
             request(
@@ -1370,4 +1372,141 @@ fn checkout_cvc_length_follows_the_saved_card_brand() {
     let (p, _) = checkout(&s, 3);
     input["cvc"] = serde_json::json!("1234");
     s.complete(complete(&auth, &p, input, 3), NOW + 4).unwrap();
+}
+
+#[test]
+fn checkout_bundle_releases_card_and_records_and_enforces_check_fill() {
+    let cards = service();
+    let auth = enroll(&cards);
+    let p = cards
+        .prepare(save_record(2, "self", "Me"), NOW + 2)
+        .unwrap();
+    cards
+        .complete(
+            complete(&auth, &p, person_input(&auth, "SyntheticSelf"), 2),
+            NOW + 3,
+        )
+        .unwrap();
+    let p = cards
+        .prepare(save_login(3, "shop-login", "https://shop.example"), NOW + 4)
+        .unwrap();
+    cards
+        .complete(complete(&auth, &p, login_input(&auth), 3), NOW + 5)
+        .unwrap();
+
+    let bundle_effect = |record_ids: Vec<&str>, shop_origin: &str, recipient: &HpkeRecipient| {
+        CardEffect::CheckoutBundle {
+            card_id: Token::new("card-one").unwrap(),
+            record_ids: record_ids
+                .into_iter()
+                .map(|id| Token::new(id).unwrap())
+                .collect(),
+            shop_origin: shop_origin.into(),
+            max_total_minor: 12_500,
+            currency: "USD".into(),
+            recipient_key: recipient.public_key().clone(),
+            agent_description: "Book flight".into(),
+        }
+    };
+
+    // Login refused via check_fill for another site and for its own site (agent_visible=true).
+    let recipient = HpkeRecipient::generate();
+    let other_site = cards
+        .prepare(
+            request(
+                4,
+                bundle_effect(vec!["shop-login"], "https://other.example", &recipient),
+            ),
+            NOW + 6,
+        )
+        .unwrap_err();
+    assert_eq!(other_site.message, "record is saved for another site");
+
+    let same_site = cards
+        .prepare(
+            request(
+                5,
+                bundle_effect(vec!["shop-login"], "https://shop.example", &recipient),
+            ),
+            NOW + 6,
+        )
+        .unwrap_err();
+    assert_eq!(
+        same_site.message,
+        "this record cannot be shown to the agent"
+    );
+
+    // Non-https shop_origin is refused.
+    assert!(
+        cards
+            .prepare(
+                request(
+                    6,
+                    bundle_effect(vec!["self"], "http://shop.example", &recipient),
+                ),
+                NOW + 6,
+            )
+            .is_err()
+    );
+
+    // Happy path: person record + card released in one ceremony.
+    let recipient = HpkeRecipient::generate();
+    let p = cards
+        .prepare(
+            request(
+                7,
+                bundle_effect(vec!["self"], "https://shop.example", &recipient),
+            ),
+            NOW + 7,
+        )
+        .unwrap();
+    let result = cards
+        .complete(complete(&auth, &p, private(&auth, false, true), 4), NOW + 8)
+        .unwrap();
+    let released = open_release(&p, &result, recipient);
+    assert_eq!(released["card"]["cvc"], "123");
+    assert_eq!(released["records"]["self"]["given_name"], "SyntheticSelf");
+    assert_eq!(released["records"]["self"]["postal_code"], "X1Y2Z3");
+    let status = cards
+        .status(&p.contribution.custody_operation_id, NOW + 9)
+        .unwrap();
+    assert!(status.receipt.unwrap().encrypted_browser_result.is_none());
+
+    // Missing record is refused.
+    let recipient = HpkeRecipient::generate();
+    assert_eq!(
+        cards
+            .prepare(
+                request(
+                    8,
+                    bundle_effect(vec!["missing"], "https://shop.example", &recipient),
+                ),
+                NOW + 10,
+            )
+            .unwrap_err()
+            .code,
+        ProtocolErrorCode::ApprovalNotFound
+    );
+
+    // An active checkout bundle blocks replacing a bundled record until finished or cancelled.
+    let recipient = HpkeRecipient::generate();
+    let p = cards
+        .prepare(
+            request(
+                9,
+                bundle_effect(vec!["self"], "https://shop.example", &recipient),
+            ),
+            NOW + 10,
+        )
+        .unwrap();
+    assert_eq!(
+        cards
+            .prepare(save_login(10, "self", "https://shop.example"), NOW + 11)
+            .unwrap_err()
+            .code,
+        ProtocolErrorCode::OperationIdConflict
+    );
+    cards
+        .cancel(&p.contribution.custody_operation_id, NOW + 12)
+        .unwrap();
 }

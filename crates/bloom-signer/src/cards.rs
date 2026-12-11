@@ -341,15 +341,10 @@ fn check_fill(
             "a login is filled only on its own site",
         ));
     }
-    // Checkout hides a document number from the agent after typing it. The
-    // other document fields are too short to hide, so they stay private.
-    if agent_visible
-        && (public.kind == RecordKind::Login
-            || scope
-                .fields
-                .iter()
-                .any(|f| f.is_document() && *f != RecordField::DocumentNumber))
-    {
+    // Logins never appear on the agent's page. Person fields (including
+    // document metadata) may be filled after approval; Checkout hides
+    // document_number from the agent after typing it.
+    if agent_visible && public.kind == RecordKind::Login {
         return Err(error(
             ProtocolErrorCode::BackendInvalidRequest,
             "this record cannot be shown to the agent",
@@ -362,6 +357,21 @@ fn check_fill(
         ));
     }
     Ok(())
+}
+
+/// Build and check the `FillScope` enforced for each record in a checkout bundle.
+fn bundle_fill_scope(public: &RecordPublic, shop_origin: &str) -> Result<FillScope, ProtocolError> {
+    let scope = FillScope {
+        origin: shop_origin.to_owned(),
+        frame_origins: vec![shop_origin.to_owned()],
+        document_binding: Digest32::from_bytes([0; 32]),
+        fields: public.fields.clone(),
+    };
+    scope.validate()?;
+    // CheckoutBundle fills records onto the agent-visible shopping page, so
+    // `agent_visible` is true (refusing logins while enforcing origin/frame scope).
+    check_fill(public, &scope, true)?;
+    Ok(scope)
 }
 
 impl CardCeremonies {
@@ -655,6 +665,29 @@ impl CardCeremonies {
                 .map_err(storage)?,
             None => true,
         };
+        if let CardEffect::CheckoutBundle {
+            record_ids,
+            shop_origin,
+            ..
+        } = &request.effect
+        {
+            for record_id in record_ids {
+                let public: String = state
+                    .db
+                    .query_row(
+                        "SELECT public FROM records WHERE id=?1",
+                        [record_id.as_str()],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(storage)?
+                    .ok_or_else(|| {
+                        error(ProtocolErrorCode::ApprovalNotFound, "record not found")
+                    })?;
+                let public: RecordPublic = serde_json::from_str(&public).map_err(malformed)?;
+                bundle_fill_scope(&public, shop_origin)?;
+            }
+        }
         if let CardEffect::FillRecord { record_id, .. } | CardEffect::DeleteRecord { record_id } =
             &request.effect
         {
@@ -707,6 +740,7 @@ impl CardCeremonies {
             hpke_recipient_key: recipient.public_key().clone(),
             browser_output_recipient_key: match &request.effect {
                 CardEffect::Checkout { recipient_key, .. }
+                | CardEffect::CheckoutBundle { recipient_key, .. }
                 | CardEffect::FillRecord { recipient_key, .. } => Some(recipient_key.clone()),
                 _ => None,
             },
@@ -1227,6 +1261,104 @@ impl CardCeremonies {
                     &release,
                 )?);
             }
+            CardEffect::CheckoutBundle {
+                card_id,
+                record_ids,
+                shop_origin,
+                recipient_key,
+                ..
+            } => {
+                if input.card.is_some() {
+                    return Err(error(
+                        ProtocolErrorCode::MalformedFrame,
+                        "checkout cannot replace card details",
+                    ));
+                }
+                let cvc = input
+                    .cvc
+                    .as_deref()
+                    .ok_or_else(|| error(ProtocolErrorCode::MalformedFrame, "CVC required"))?;
+                let raw: String = tx
+                    .query_row(
+                        "SELECT encrypted FROM cards WHERE id=?1",
+                        [card_id.as_str()],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(storage)?
+                    .ok_or_else(|| error(ProtocolErrorCode::ApprovalNotFound, "card not found"))?;
+                let blob: EncryptedBlob = serde_json::from_str(&raw).map_err(malformed)?;
+                let plaintext =
+                    Zeroizing::new(decrypt(&key, &blob, &card_aad(&container_id, card_id)?)?);
+                let card: CardDetails = serde_json::from_slice(&plaintext).map_err(malformed)?;
+                card.validate(now_ms)?;
+                let lengths = match card_brand(&card.number) {
+                    "Amex" => 4..=4,
+                    "Card" => 3..=4,
+                    _ => 3..=3,
+                };
+                if !lengths.contains(&cvc.len()) || !cvc.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err(error(ProtocolErrorCode::MalformedFrame, "invalid CVC"));
+                }
+                let mut records = std::collections::BTreeMap::new();
+                for record_id in record_ids {
+                    let (public, raw): (String, String) = tx
+                        .query_row(
+                            "SELECT public, encrypted FROM records WHERE id=?1",
+                            [record_id.as_str()],
+                            |r| Ok((r.get(0)?, r.get(1)?)),
+                        )
+                        .optional()
+                        .map_err(storage)?
+                        .ok_or_else(|| {
+                            error(ProtocolErrorCode::ApprovalNotFound, "record not found")
+                        })?;
+                    let public: RecordPublic = serde_json::from_str(&public).map_err(malformed)?;
+                    let scope = bundle_fill_scope(&public, shop_origin)?;
+                    let blob: EncryptedBlob = serde_json::from_str(&raw).map_err(malformed)?;
+                    let pt = Zeroizing::new(decrypt(
+                        &key,
+                        &blob,
+                        &record_aad(&container_id, record_id)?,
+                    )?);
+                    let record: crate::records::RecordDetails =
+                        serde_json::from_slice(&pt).map_err(malformed)?;
+                    record.validate(public.kind)?;
+                    let mut fields = std::collections::BTreeMap::new();
+                    for field in &scope.fields {
+                        let value = record.value(*field).ok_or_else(|| {
+                            error(
+                                ProtocolErrorCode::BackendInvalidRequest,
+                                "requested record field is missing",
+                            )
+                        })?;
+                        fields.insert(*field, Zeroizing::new(value.to_owned()));
+                    }
+                    records.insert(record_id.as_str().to_owned(), fields);
+                }
+                #[derive(Serialize)]
+                struct BundleRelease<'a> {
+                    card: Release<'a>,
+                    records: std::collections::BTreeMap<
+                        String,
+                        std::collections::BTreeMap<RecordField, Zeroizing<String>>,
+                    >,
+                }
+                let release = Zeroizing::new(
+                    serde_json::to_vec(&BundleRelease {
+                        card: Release { card: &card, cvc },
+                        records,
+                    })
+                    .map_err(malformed)?,
+                );
+                output = Some(seal_release(
+                    &pending.request,
+                    contribution,
+                    &complete,
+                    recipient_key,
+                    &release,
+                )?);
+            }
         }
         let new_container = if let Some(mut container) = existing.take() {
             container.credential = credential;
@@ -1279,7 +1411,9 @@ impl CardCeremonies {
         let mut retained = result.clone();
         if matches!(
             pending.request.effect,
-            CardEffect::Checkout { .. } | CardEffect::FillRecord { .. }
+            CardEffect::Checkout { .. }
+                | CardEffect::CheckoutBundle { .. }
+                | CardEffect::FillRecord { .. }
         ) {
             retained.encrypted_browser_result = None;
             let mut bytes = b"bloom-signer-ceremony-receipt/v1".to_vec();
