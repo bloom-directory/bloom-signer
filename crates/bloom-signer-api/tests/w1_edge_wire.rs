@@ -773,6 +773,7 @@ fn signer_responses() -> Vec<BrokerSignerResponse> {
             label: "Wife".into(),
             origin: None,
             fields: vec![RecordField::GivenName, RecordField::FamilyName],
+            revision: "rev-wife-1".into(),
         }]),
         BrokerSignerResponse::CardList(vec![CardPublic {
             card_id: token("card-one"),
@@ -958,7 +959,7 @@ fn every_edge_request_and_response_variant_matches_frozen_v1_frames() {
     assert_wire_digest(
         "signer responses",
         signer_responses(),
-        "9939d8fc8a895ea24a682b7bf235ffe787e73e49f34bd512398a2ccf17190bbc",
+        "ec02b681faa09abb296352acc6b7143f070f981c80c111aee4a4448028cb7cc6",
     );
     assert_wire_digest(
         "control requests",

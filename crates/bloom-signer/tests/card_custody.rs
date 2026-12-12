@@ -435,6 +435,41 @@ fn a_login_needs_an_origin_and_a_person_has_none() {
 }
 
 #[test]
+fn replacing_a_record_changes_revision_and_refuses_kind_change() {
+    let cards = service();
+    let auth = enroll(&cards);
+    let p1 = cards
+        .prepare(save_record(2, "self", "Me"), NOW + 2)
+        .unwrap();
+    cards
+        .complete(complete(&auth, &p1, person_input(&auth, "Ana"), 2), NOW + 3)
+        .unwrap();
+    let rev1 = cards.records().unwrap()[0].revision.clone();
+    assert!(!rev1.is_empty());
+
+    // Saving under the same record_id with a different kind is refused at prepare.
+    let err = cards
+        .prepare(save_login(3, "self", "https://shop.example"), NOW + 4)
+        .unwrap_err();
+    assert_eq!(err.code, ProtocolErrorCode::OperationIdConflict);
+    assert_eq!(err.message, "saved record cannot change kind");
+
+    // Replacing with the same kind succeeds and generates a fresh revision.
+    let p2 = cards
+        .prepare(save_record(4, "self", "Me Updated"), NOW + 5)
+        .unwrap();
+    cards
+        .complete(
+            complete(&auth, &p2, person_input(&auth, "Elena"), 4),
+            NOW + 6,
+        )
+        .unwrap();
+    let rev2 = cards.records().unwrap()[0].revision.clone();
+    assert!(!rev2.is_empty());
+    assert_ne!(rev1, rev2);
+}
+
+#[test]
 fn records_can_enroll_without_a_card_and_reject_mixed_or_invalid_input() {
     let cards = service();
     let auth = VirtualAuthenticator::generate();
@@ -1509,4 +1544,113 @@ fn checkout_bundle_releases_card_and_records_and_enforces_check_fill() {
     cards
         .cancel(&p.contribution.custody_operation_id, NOW + 12)
         .unwrap();
+}
+
+#[test]
+fn checkout_bundle_validates_cvc_item_record_ids_and_cap() {
+    let cards = service();
+    let auth = enroll(&cards);
+    // Save an item record.
+    let p = cards
+        .prepare(
+            request(
+                2,
+                CardEffect::SaveRecord {
+                    record_id: Token::new("tax-id").unwrap(),
+                    record_kind: RecordKind::Item,
+                    label: "Tax ID".into(),
+                    origin: None,
+                },
+            ),
+            NOW + 2,
+        )
+        .unwrap();
+    let mut item_in = private(&auth, false, false);
+    item_in["record"] = serde_json::json!({"value": "20-30405060-7"});
+    cards
+        .complete(complete(&auth, &p, item_in, 2), NOW + 3)
+        .unwrap();
+
+    let make_bundle = |record_ids: Vec<&str>, max_total_minor: u64, recipient: &HpkeRecipient| {
+        CardEffect::CheckoutBundle {
+            card_id: Token::new("card-one").unwrap(),
+            record_ids: record_ids
+                .into_iter()
+                .map(|id| Token::new(id).unwrap())
+                .collect(),
+            shop_origin: "https://shop.example".into(),
+            max_total_minor,
+            currency: "USD".into(),
+            recipient_key: recipient.public_key().clone(),
+            agent_description: "Order".into(),
+        }
+    };
+
+    // Duplicate record IDs refused.
+    let recipient = HpkeRecipient::generate();
+    assert!(
+        cards
+            .prepare(
+                request(3, make_bundle(vec!["tax-id", "tax-id"], 1000, &recipient)),
+                NOW + 4,
+            )
+            .is_err()
+    );
+
+    // More than 8 records refused.
+    assert!(
+        cards
+            .prepare(
+                request(
+                    4,
+                    make_bundle(
+                        vec!["r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9"],
+                        1000,
+                        &recipient,
+                    ),
+                ),
+                NOW + 4,
+            )
+            .is_err()
+    );
+
+    // Zero cap refused.
+    assert!(
+        cards
+            .prepare(
+                request(5, make_bundle(vec!["tax-id"], 0, &recipient)),
+                NOW + 4,
+            )
+            .is_err()
+    );
+
+    // Missing CVC refused at complete.
+    let p = cards
+        .prepare(
+            request(6, make_bundle(vec!["tax-id"], 1000, &recipient)),
+            NOW + 5,
+        )
+        .unwrap();
+    let err = cards
+        .complete(
+            complete(&auth, &p, private(&auth, false, false), 3),
+            NOW + 6,
+        )
+        .unwrap_err();
+    assert_eq!(err.message, "CVC required");
+
+    // Item record released with card when CVC is provided.
+    let recipient = HpkeRecipient::generate();
+    let p = cards
+        .prepare(
+            request(7, make_bundle(vec!["tax-id"], 1000, &recipient)),
+            NOW + 7,
+        )
+        .unwrap();
+    let result = cards
+        .complete(complete(&auth, &p, private(&auth, false, true), 4), NOW + 8)
+        .unwrap();
+    let released = open_release(&p, &result, recipient);
+    assert_eq!(released["card"]["cvc"], "123");
+    assert_eq!(released["records"]["tax-id"]["value"], "20-30405060-7");
 }

@@ -30,21 +30,6 @@ pub enum RecordField {
     Value,
 }
 
-impl RecordField {
-    /// Identity-document fields. Only the document number may be typed on a
-    /// page the agent reads, where Checkout hides it; the rest are released
-    /// only into the private view.
-    pub fn is_document(self) -> bool {
-        matches!(
-            self,
-            Self::DocumentKind
-                | Self::DocumentNumber
-                | Self::DocumentCountry
-                | Self::DocumentExpiry
-        )
-    }
-}
-
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RecordKind {
@@ -78,6 +63,8 @@ pub struct RecordPublic {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<String>,
     pub fields: Vec<RecordField>,
+    /// Random token regenerated on every save so callers detect replacement.
+    pub revision: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

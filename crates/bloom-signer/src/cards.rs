@@ -314,8 +314,14 @@ fn wrap_key(
 fn card_aad(container_id: &Digest32, card_id: &Token) -> Result<Vec<u8>, ProtocolError> {
     serde_jcs::to_vec(&("bloom-card-record/v1", container_id, card_id)).map_err(malformed)
 }
-fn record_aad(container_id: &Digest32, record_id: &Token) -> Result<Vec<u8>, ProtocolError> {
-    serde_jcs::to_vec(&("bloom-record/v1", container_id, record_id)).map_err(malformed)
+fn record_aad(
+    container_id: &Digest32,
+    record_id: &Token,
+    kind: RecordKind,
+    origin: Option<&str>,
+) -> Result<Vec<u8>, ProtocolError> {
+    serde_jcs::to_vec(&("bloom-record/v1", container_id, record_id, kind, origin))
+        .map_err(malformed)
 }
 /// Where and to whom a saved record may be released.
 fn check_fill(
@@ -369,7 +375,8 @@ fn bundle_fill_scope(public: &RecordPublic, shop_origin: &str) -> Result<FillSco
     };
     scope.validate()?;
     // CheckoutBundle fills records onto the agent-visible shopping page, so
-    // `agent_visible` is true (refusing logins while enforcing origin/frame scope).
+    // `agent_visible` is true: Signer refuses logins, while Checkout enforces
+    // which frames receive the filled details.
     check_fill(public, &scope, true)?;
     Ok(scope)
 }
@@ -686,6 +693,31 @@ impl CardCeremonies {
                     })?;
                 let public: RecordPublic = serde_json::from_str(&public).map_err(malformed)?;
                 bundle_fill_scope(&public, shop_origin)?;
+            }
+        }
+        if let CardEffect::SaveRecord {
+            record_id,
+            record_kind,
+            ..
+        } = &request.effect
+        {
+            let existing_record: Option<String> = state
+                .db
+                .query_row(
+                    "SELECT public FROM records WHERE id=?1",
+                    [record_id.as_str()],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(storage)?;
+            if let Some(public) = existing_record {
+                let public: RecordPublic = serde_json::from_str(&public).map_err(malformed)?;
+                if public.kind != *record_kind {
+                    return Err(error(
+                        ProtocolErrorCode::OperationIdConflict,
+                        "saved record cannot change kind",
+                    ));
+                }
             }
         }
         if let CardEffect::FillRecord { record_id, .. } | CardEffect::DeleteRecord { record_id } =
@@ -1098,9 +1130,14 @@ impl CardCeremonies {
                     label: label.clone(),
                     origin: origin.clone(),
                     fields: record.fields(),
+                    revision: URL_SAFE_NO_PAD.encode(random::<16>()),
                 };
                 let plaintext = Zeroizing::new(serde_json::to_vec(record).map_err(malformed)?);
-                let encrypted = encrypt(&key, &plaintext, &record_aad(&container_id, record_id)?)?;
+                let encrypted = encrypt(
+                    &key,
+                    &plaintext,
+                    &record_aad(&container_id, record_id, *kind, origin.as_deref())?,
+                )?;
                 tx.execute(
                     "INSERT OR REPLACE INTO records VALUES (?1,?2,?3)",
                     params![record_id.as_str(), json(&public)?, json(&encrypted)?],
@@ -1141,7 +1178,12 @@ impl CardCeremonies {
                 let plaintext = Zeroizing::new(decrypt(
                     &key,
                     &blob,
-                    &record_aad(&container_id, record_id)?,
+                    &record_aad(
+                        &container_id,
+                        record_id,
+                        public.kind,
+                        public.origin.as_deref(),
+                    )?,
                 )?);
                 let record: crate::records::RecordDetails =
                     serde_json::from_slice(&plaintext).map_err(malformed)?;
@@ -1319,7 +1361,12 @@ impl CardCeremonies {
                     let pt = Zeroizing::new(decrypt(
                         &key,
                         &blob,
-                        &record_aad(&container_id, record_id)?,
+                        &record_aad(
+                            &container_id,
+                            record_id,
+                            public.kind,
+                            public.origin.as_deref(),
+                        )?,
                     )?);
                     let record: crate::records::RecordDetails =
                         serde_json::from_slice(&pt).map_err(malformed)?;
