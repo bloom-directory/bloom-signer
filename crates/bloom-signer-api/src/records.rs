@@ -78,6 +78,8 @@ pub struct RecordPublic {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<String>,
     pub fields: Vec<RecordField>,
+    /// Random token regenerated on every save so callers detect replacement.
+    pub revision: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

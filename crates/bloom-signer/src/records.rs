@@ -37,11 +37,11 @@ impl RecordDetails {
             || self.0.iter().any(|(field, value)| {
                 !kind.allows(*field)
                     || value.trim().is_empty()
-                    || value.len() > if *field == Password { 1024 } else { 320 }
+                    || value.chars().count() > if *field == Password { 1024 } else { 320 }
                     || value.chars().any(char::is_control)
             })
-            || !check(GivenName, |s| s.len() <= 128)
-            || !check(FamilyName, |s| s.len() <= 128)
+            || !check(GivenName, |s| s.chars().count() <= 128)
+            || !check(FamilyName, |s| s.chars().count() <= 128)
             || !check(BornOn, valid_date)
             || !check(DocumentExpiry, valid_date)
             || !check(Nationality, country)
@@ -49,11 +49,11 @@ impl RecordDetails {
             || !check(Country, country)
             || !check(Gender, |s| matches!(s, "female" | "male" | "unspecified"))
             || !check(DocumentKind, |s| matches!(s, "passport" | "national_id"))
-            || !check(DocumentNumber, |s| s.len() <= 64)
+            || !check(DocumentNumber, |s| s.chars().count() <= 64)
             || (has(DocumentNumber) && !has(DocumentKind))
             || (has(AddressLine2) && !has(AddressLine1))
             || !check(Email, |s| s.contains('@'))
-            || !check(Phone, |s| s.len() <= 48)
+            || !check(Phone, |s| s.chars().count() <= 48)
             // Checkout hides the letters and digits of a value from the agent,
             // whatever separators the page writes between them. It cannot
             // hide fewer than six.
@@ -130,6 +130,20 @@ mod tests {
         assert!(
             details(&[(Username, &long), (Password, "p")])
                 .validate(RecordKind::Login)
+                .is_err()
+        );
+        // Length limits count Unicode scalar values, not UTF-8 bytes.
+        let multibyte = "é".repeat(128);
+        assert!(multibyte.len() > 128);
+        assert!(
+            details(&[(GivenName, &multibyte), (FamilyName, "Ruiz")])
+                .validate(RecordKind::Person)
+                .is_ok()
+        );
+        let too_many_chars = "é".repeat(129);
+        assert!(
+            details(&[(GivenName, &too_many_chars), (FamilyName, "Ruiz")])
+                .validate(RecordKind::Person)
                 .is_err()
         );
     }

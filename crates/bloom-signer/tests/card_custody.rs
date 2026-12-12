@@ -433,6 +433,41 @@ fn a_login_needs_an_origin_and_a_person_has_none() {
 }
 
 #[test]
+fn replacing_a_record_changes_revision_and_refuses_kind_change() {
+    let cards = service();
+    let auth = enroll(&cards);
+    let p1 = cards
+        .prepare(save_record(2, "self", "Me"), NOW + 2)
+        .unwrap();
+    cards
+        .complete(complete(&auth, &p1, person_input(&auth, "Ana"), 2), NOW + 3)
+        .unwrap();
+    let rev1 = cards.records().unwrap()[0].revision.clone();
+    assert!(!rev1.is_empty());
+
+    // Saving under the same record_id with a different kind is refused at prepare.
+    let err = cards
+        .prepare(save_login(3, "self", "https://shop.example"), NOW + 4)
+        .unwrap_err();
+    assert_eq!(err.code, ProtocolErrorCode::OperationIdConflict);
+    assert_eq!(err.message, "saved record cannot change kind");
+
+    // Replacing with the same kind succeeds and generates a fresh revision.
+    let p2 = cards
+        .prepare(save_record(4, "self", "Me Updated"), NOW + 5)
+        .unwrap();
+    cards
+        .complete(
+            complete(&auth, &p2, person_input(&auth, "Elena"), 4),
+            NOW + 6,
+        )
+        .unwrap();
+    let rev2 = cards.records().unwrap()[0].revision.clone();
+    assert!(!rev2.is_empty());
+    assert_ne!(rev1, rev2);
+}
+
+#[test]
 fn records_can_enroll_without_a_card_and_reject_mixed_or_invalid_input() {
     let cards = service();
     let auth = VirtualAuthenticator::generate();
