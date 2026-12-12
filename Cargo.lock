@@ -742,19 +742,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "blake3"
-version = "1.8.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6d9e454fc11f76977dc803893aff6304ed33d6a26efae8696573bea74baa27ae"
-dependencies = [
- "arrayvec",
- "cc",
- "cfg-if",
- "constant_time_eq",
- "cpufeatures 0.3.0",
-]
-
-[[package]]
 name = "block-buffer"
 version = "0.10.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -871,7 +858,6 @@ name = "bloom-signer"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
- "blake3",
  "bloom-audit-checkpoint",
  "bloom-platform-containment",
  "bloom-relay-admin-client",
@@ -929,7 +915,6 @@ dependencies = [
  "serde_jcs",
  "serde_json",
  "sha2 0.11.0",
- "thiserror 2.0.21",
  "url",
 ]
 
@@ -999,7 +984,6 @@ dependencies = [
  "serde_jcs",
  "serde_json",
  "sha2 0.11.0",
- "sha3 0.12.0",
  "zeroize",
 ]
 
@@ -1360,12 +1344,6 @@ name = "const-oid"
 version = "0.10.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a6ef517f0926dd24a1582492c791b6a4818a4d94e789a334894aa15b0d12f55c"
-
-[[package]]
-name = "constant_time_eq"
-version = "0.4.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3d52eff69cd5e647efe296129160853a42795992097e8af39800e1060caeea9b"
 
 [[package]]
 name = "cookie"
