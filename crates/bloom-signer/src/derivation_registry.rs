@@ -450,10 +450,11 @@ pub fn prepare_allocation(
 }
 
 /// The account number one more than every path this wallet has ever used
-/// in either family: the EVM address-index counter under hardened account 0
-/// and the highest Solana hardened account, both of which already include
-/// retired and tombstoned rows. A multi-family allocation targets this number
-/// so both children land under one account and never on a dead path.
+/// across EVM, Solana, and Bitcoin: the EVM address-index counter under
+/// hardened account 0, the highest Solana hardened account, and the next
+/// Bitcoin hardened account, all of which already include retired and
+/// tombstoned rows. A multi-family allocation targets this number so all
+/// requested children land under one account and never on a dead path.
 pub fn next_account_number(
     connection: &Connection,
     wallet_id: &Token,

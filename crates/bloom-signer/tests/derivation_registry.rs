@@ -1198,3 +1198,88 @@ fn migration_rebuilds_legacy_two_profile_check_constraint_and_preserves_rows() {
     .unwrap();
     assert_eq!(prepared.path, "m/84'/0'/0'/0/0");
 }
+
+#[test]
+fn next_account_number_advances_past_bitcoin_only_allocations() {
+    let mut connection = connection();
+    let wallet = primary();
+    let noop = |_: &rusqlite::Transaction<'_>, _: &str, _: serde_json::Value| Ok(());
+
+    // Simulate a wallet with EVM/Solana/Bitcoin at account 0, followed by a
+    // Bitcoin-only allocation at account 1.
+    allocate_activated(&mut connection, "op-evm-0", 0);
+    registry::prepare_allocation(
+        &mut connection,
+        &wallet,
+        registry::PROFILE_SOLANA,
+        registry::ROLE_SOLANA_ACCOUNT,
+        Some(0),
+        "op-sol-0",
+        |_, _| false,
+        1_000,
+        &noop,
+    )
+    .unwrap();
+    for (op, acct) in [("op-btc-0", 0), ("op-btc-1", 1)] {
+        let prepared = registry::prepare_allocation(
+            &mut connection,
+            &wallet,
+            registry::PROFILE_BITCOIN,
+            registry::ROLE_BITCOIN_ACCOUNT,
+            Some(acct),
+            op,
+            |_, _| false,
+            1_100 + u64::from(acct),
+            &noop,
+        )
+        .unwrap();
+        assert_eq!(prepared.account, acct);
+    }
+
+    // The next shared account number must advance past the Bitcoin-only
+    // allocation at 1 so a joint EVM+Solana+Bitcoin allocation lands on 2
+    // instead of colliding with Bitcoin account 1.
+    let shared = registry::next_account_number(&connection, &wallet).unwrap();
+    assert_eq!(shared, 2);
+    for (profile, role, account, index, op, expected_path) in [
+        (
+            registry::PROFILE_EVM,
+            registry::ROLE_EVM_ACCOUNT,
+            None,
+            Some(shared),
+            "op-joint-evm-2",
+            "m/44'/60'/0'/0/2",
+        ),
+        (
+            registry::PROFILE_SOLANA,
+            registry::ROLE_SOLANA_ACCOUNT,
+            Some(shared),
+            None,
+            "op-joint-sol-2",
+            "m/44'/501'/2'/0'",
+        ),
+        (
+            registry::PROFILE_BITCOIN,
+            registry::ROLE_BITCOIN_ACCOUNT,
+            Some(shared),
+            None,
+            "op-joint-btc-2",
+            "m/84'/0'/2'/0/0",
+        ),
+    ] {
+        let prepared = registry::prepare_allocation_at(
+            &mut connection,
+            &wallet,
+            profile,
+            role,
+            account,
+            index,
+            op,
+            |_, _| false,
+            2_000,
+            &noop,
+        )
+        .unwrap();
+        assert_eq!(prepared.path, expected_path);
+    }
+}

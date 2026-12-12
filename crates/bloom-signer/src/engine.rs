@@ -2854,10 +2854,12 @@ impl SignerEngine {
 
     /// Allocate every requested family under one account number in one
     /// custody ceremony. Signer chooses the number: one more than every path
-    /// either family has ever used, so both children share it and neither
-    /// lands on a tombstoned path. Every family gets one registry row keyed by
-    /// [`family_operation_id`], so the ceremony commit can mark exactly the
-    /// rows produced by its apply outcome as authority-committed.
+    /// EVM, Solana, or Bitcoin has ever used, so all requested children share
+    /// it and none lands on a tombstoned path (except a Bitcoin-only backfill,
+    /// which takes the lowest unused Bitcoin account). Every family gets one
+    /// registry row keyed by [`family_operation_id`], so the ceremony commit
+    /// can mark exactly the rows produced by its apply outcome as
+    /// authority-committed.
     pub fn allocate_bip39_accounts(
         &self,
         wallet_id: &Token,
@@ -2873,9 +2875,12 @@ impl SignerEngine {
             )),
             requests => {
                 let seed = unlocked.bip39_seed()?;
-                // EVM first: it is the only family with an invalid-child case,
-                // and a Solana account at the chosen number cannot exist because
-                // the number is beyond every Solana account ever allocated.
+                // Canonical order across EVM, Solana, and Bitcoin. Both
+                // secp256k1 families (EVM and Bitcoin) can hit an invalid
+                // child and are checked before allocating below; a Solana
+                // account at the chosen number cannot exist because the number
+                // is beyond every EVM, Solana, and Bitcoin account ever
+                // allocated.
                 let mut ordered: Vec<&DerivedAccountRequest> = requests.iter().collect();
                 ordered.sort_by_key(|request| match request.derivation_profile {
                     DerivationProfile::Bip44EvmSecp256k1V1 => 0,

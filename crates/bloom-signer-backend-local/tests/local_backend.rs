@@ -551,5 +551,13 @@ fn bitcoin_bip84_key_allows_sha256_and_rejects_keccak256() {
         deadline_ms: DecimalU64::new(1_000_000),
     }))
     .unwrap();
-    assert_eq!(sha_sig.bytes.decode().len(), 65);
+    let sha_bytes = sha_sig.bytes.decode();
+    assert_eq!(sha_bytes.len(), 65);
+    let ecdsa_sig = k256::ecdsa::Signature::from_slice(&sha_bytes[..64])
+        .expect("signature must parse as 64-byte secp256k1 r||s");
+    assert_eq!(
+        ecdsa_sig.normalize_s(),
+        ecdsa_sig,
+        "Bitcoin secp256k1 signature must already be low-S normalized"
+    );
 }
