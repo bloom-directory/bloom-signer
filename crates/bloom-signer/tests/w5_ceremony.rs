@@ -3036,13 +3036,15 @@ fn raw_private_key_import_creates_a_new_wallet_and_first_passkey() {
     let authenticator = VirtualAuthenticator::generate();
     let (service, _, _, registry) = service(&authenticator);
     let raw_private_key = [0x42; 32];
-    let (result, _) = complete_new_wallet(
+    let recipient = HpkeRecipient::generate();
+    let import_operation = operation("aa");
+    let (result, contribution) = complete_new_wallet(
         &service,
         &authenticator,
         CeremonyKind::WalletImport,
-        operation("aa"),
+        import_operation.clone(),
         Some(&raw_private_key),
-        None,
+        Some(&recipient),
         7_000,
     );
     let wallet_id = result.wallet_id.unwrap();
@@ -3075,6 +3077,35 @@ fn raw_private_key_import_creates_a_new_wallet_and_first_passkey() {
             .unwrap()
             .credential_id,
         authenticator.credential(0).credential_id
+    );
+    let output_aad = CustodyOutputHpkeAad {
+        surface: bloom_signer_api::legacy_local_surface(),
+        ceremony_id: contribution.ceremony_id.clone(),
+        ceremony_kind: CeremonyKind::WalletImport,
+        custody_operation_id: import_operation,
+        signer_contribution_digest: contribution.digest().unwrap(),
+        public_binding_digest: digest("d1"),
+    }
+    .canonical_bytes()
+    .unwrap();
+    let recovery_plaintext = recipient
+        .open(
+            result.encrypted_browser_result.as_ref().unwrap(),
+            CUSTODY_OUTPUT_INFO,
+            &output_aad,
+        )
+        .unwrap();
+    let recovery: serde_json::Value =
+        serde_json::from_slice(recovery_plaintext.expose_to_backend()).unwrap();
+    assert!(
+        recovery["recovery_id"]
+            .as_str()
+            .is_some_and(|value| !value.is_empty())
+    );
+    assert!(
+        recovery["recovery_secret"]
+            .as_str()
+            .is_some_and(|value| !value.is_empty())
     );
 }
 
