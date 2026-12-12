@@ -1746,13 +1746,13 @@ fn petal_subkeys_are_signer_owned_scoped_restart_safe_and_never_cross_principals
     )
     .unwrap();
     let (wallet_id, _) = register_wallet(&service, &authenticator, operation("b1"), 10_000);
-    // A BIP-39 wallet's root is a non-signable seed. Registration allocates both
-    // families and the primary EVM child is the canonical Petal parent.
+    // A BIP-39 wallet's root is a non-signable seed. Registration allocates all
+    // three families and the primary EVM child is the canonical Petal parent.
     let accounts = engine.derived_account_descriptors(&wallet_id).unwrap();
-    assert_eq!(accounts.len(), 2);
+    assert_eq!(accounts.len(), 3);
     let parent = accounts
         .iter()
-        .find(|account| account.key_ref.key_spec == KeySpec::Secp256k1)
+        .find(|account| account.derivation_profile == DerivationProfile::Bip44EvmSecp256k1V1)
         .unwrap()
         .key_ref
         .clone();
@@ -2830,13 +2830,15 @@ fn custody_registration_restart_and_passkey_add_are_atomic_and_kind_bound() {
         .complete_custody(successful_completion.clone(), 3_700)
         .unwrap();
     assert_eq!(result.public_status, CeremonyState::Completed);
-    assert_eq!(result.public_key_refs.len(), 2);
+    assert_eq!(result.public_key_refs.len(), 3);
     let evm_root = &result.public_key_refs[0];
     let solana_root = &result.public_key_refs[1];
+    let bitcoin_root = &result.public_key_refs[2];
     assert_eq!(evm_root.backend.as_str(), "local");
     assert_eq!(evm_root.backend_instance, registered_wallet_id);
     evm_root.validate().unwrap();
     solana_root.validate().unwrap();
+    bitcoin_root.validate().unwrap();
     let backend = registry
         .get(&evm_root.backend, &evm_root.backend_instance)
         .unwrap();
@@ -2878,8 +2880,8 @@ fn custody_registration_restart_and_passkey_add_are_atomic_and_kind_bound() {
         .unwrap();
     assert_eq!(
         restarted_accounts.len(),
-        2,
-        "both registration children survive the restart"
+        3,
+        "all three registration children survive the restart"
     );
     assert!(
         restarted_accounts
@@ -4694,6 +4696,155 @@ fn solana_request(account: Option<u32>) -> DerivedAccountRequest {
     }
 }
 
+fn bitcoin_request(account: Option<u32>) -> DerivedAccountRequest {
+    DerivedAccountRequest {
+        derivation_profile: DerivationProfile::Bip84BitcoinSecp256k1V1,
+        requested_role: Token::new("bitcoin-account").unwrap(),
+        account,
+    }
+}
+
+#[test]
+fn bip39_three_family_allocation_shares_one_number_chosen_by_signer() {
+    let authenticator = VirtualAuthenticator::generate();
+    let (service, engine, _registry) = bip39_service(&authenticator);
+    let wallet_id = Token::new("bip39-wallet-trio").unwrap();
+    complete_bip39_registration(
+        &service,
+        &authenticator,
+        &wallet_id,
+        &operation("b0"),
+        10_000,
+    );
+    let trio = complete_account_allocate_many(
+        &service,
+        &authenticator,
+        &wallet_id,
+        &operation("b1"),
+        vec![
+            evm_request(None),
+            solana_request(None),
+            bitcoin_request(None),
+        ],
+        10_100,
+    );
+    assert_eq!(trio.public_key_refs.len(), 3);
+    let mut paths: Vec<String> = trio
+        .public_key_refs
+        .iter()
+        .map(|key_ref| {
+            engine
+                .derived_account_descriptor(key_ref)
+                .unwrap()
+                .unwrap()
+                .path
+        })
+        .collect();
+    paths.sort();
+    assert_eq!(
+        paths,
+        vec![
+            "m/44'/501'/1'/0'".to_owned(),
+            "m/44'/60'/0'/0/1".to_owned(),
+            "m/84'/0'/1'/0/0".to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn bip39_bitcoin_only_allocation_uses_lowest_unused_bitcoin_account() {
+    let authenticator = VirtualAuthenticator::generate();
+    let (service, engine, _registry) = bip39_service(&authenticator);
+    let wallet_id = Token::new("bip39-wallet-btc-backfill").unwrap();
+    complete_bip39_registration(
+        &service,
+        &authenticator,
+        &wallet_id,
+        &operation("b2"),
+        10_000,
+    );
+    // Account 1 allocates EVM + Solana only, leaving Bitcoin account 1 unused.
+    complete_account_allocate_many(
+        &service,
+        &authenticator,
+        &wallet_id,
+        &operation("b3"),
+        vec![evm_request(None), solana_request(None)],
+        10_100,
+    );
+    // Account 2 allocates all three families, creating Bitcoin account 2.
+    complete_account_allocate_many(
+        &service,
+        &authenticator,
+        &wallet_id,
+        &operation("b4"),
+        vec![
+            evm_request(None),
+            solana_request(None),
+            bitcoin_request(None),
+        ],
+        10_200,
+    );
+    // A Bitcoin-only allocation must fill the lowest unused Bitcoin gap (1),
+    // not jump past account 2 to 3.
+    let (btc_backfill, _) = complete_account_allocate(
+        &service,
+        &authenticator,
+        &wallet_id,
+        &operation("b5"),
+        bitcoin_request(None),
+        10_300,
+    );
+    let descriptor = engine
+        .derived_account_descriptor(&btc_backfill.public_key_refs[0])
+        .unwrap()
+        .unwrap();
+    assert_eq!(descriptor.path, "m/84'/0'/1'/0/0");
+}
+
+#[test]
+fn bitcoin_key_approval_prepare_rejects_keccak_suite() {
+    let authenticator = VirtualAuthenticator::generate();
+    let (service, engine, _registry) = bip39_service(&authenticator);
+    let wallet_id = Token::new("bip39-wallet-btc-suite").unwrap();
+    let registered = complete_bip39_registration(
+        &service,
+        &authenticator,
+        &wallet_id,
+        &operation("b6"),
+        10_000,
+    );
+    let btc_key = registered
+        .public_key_refs
+        .iter()
+        .find(|key_ref| {
+            engine
+                .derived_account_descriptor(key_ref)
+                .unwrap()
+                .is_some_and(|d| d.derivation_profile == DerivationProfile::Bip84BitcoinSecp256k1V1)
+        })
+        .expect("registration must allocate a Bitcoin key")
+        .clone();
+    let mut keccak_terms = terms(btc_key);
+    keccak_terms.wallet_id = wallet_id;
+    keccak_terms.allowed_crypto_suites = vec![CryptoSuite::Secp256k1Keccak256Recoverable];
+    let err = service
+        .prepare_approval(
+            CeremonyPrepareRequest {
+                surface: bloom_signer_api::legacy_local_surface(),
+                activation_operation_id: operation("b7"),
+                terms: keccak_terms,
+                review_manifest_digest: digest("b8"),
+                exact_ordered_payload_digests: vec![digest("b9")],
+                exact_ordered_hashes: vec![digest("ba")],
+                replacement_approval_id: None,
+            },
+            10_100,
+        )
+        .expect_err("Bitcoin key must reject Keccak at approval prepare");
+    assert_eq!(err.code, ProtocolErrorCode::SuiteNotAllowed);
+}
+
 fn paths_by_family(engine: &SignerEngine, result: &CustodyResult) -> (String, String) {
     let mut evm = None;
     let mut solana = None;
@@ -4702,6 +4853,7 @@ fn paths_by_family(engine: &SignerEngine, result: &CustodyResult) -> (String, St
         match descriptor.derivation_profile {
             DerivationProfile::Bip44EvmSecp256k1V1 => evm = Some(descriptor.path),
             DerivationProfile::Bip44SolanaSlip10Ed25519V1 => solana = Some(descriptor.path),
+            DerivationProfile::Bip84BitcoinSecp256k1V1 => {}
         }
     }
     (evm.unwrap(), solana.unwrap())
@@ -4795,9 +4947,9 @@ fn bip39_two_family_allocation_shares_one_number_chosen_by_signer() {
     );
     // Every child is listed, active, and unique.
     let listed = engine.derived_account_descriptors(&wallet_id).unwrap();
-    assert_eq!(listed.len(), 9);
+    assert_eq!(listed.len(), 10);
     let paths: std::collections::BTreeSet<_> = listed.iter().map(|d| d.path.clone()).collect();
-    assert_eq!(paths.len(), 9);
+    assert_eq!(paths.len(), 10);
 }
 
 #[test]
@@ -4842,14 +4994,14 @@ fn bip39_enrollment_refresh_failure_after_allocation_rolls_back_every_sibling() 
         &operation("f0"),
         10_000,
     );
-    assert_eq!(registration.public_key_refs.len(), 2);
+    assert_eq!(registration.public_key_refs.len(), 3);
     assert_eq!(
         engine
             .derived_account_descriptors(&wallet_id)
             .unwrap()
             .len(),
-        2,
-        "fixture: registration left exactly the two account-0 children"
+        3,
+        "fixture: registration left exactly the three account-0 children"
     );
 
     let enrollment: Vec<(String, String)> = {
@@ -4929,6 +5081,11 @@ fn bip39_enrollment_refresh_failure_after_allocation_rolls_back_every_sibling() 
                     "ACTIVATED".to_owned()
                 ),
                 (
+                    "bip84-bitcoin-secp256k1-v1".to_owned(),
+                    0,
+                    "ACTIVATED".to_owned()
+                ),
+                (
                     "bip44-evm-secp256k1-v1".to_owned(),
                     0,
                     "TOMBSTONED".to_owned()
@@ -4954,7 +5111,7 @@ fn bip39_enrollment_refresh_failure_after_allocation_rolls_back_every_sibling() 
             .derived_account_descriptors(&wallet_id)
             .unwrap()
             .len(),
-        2,
+        3,
         "the failed ceremony adds no visible account"
     );
     // ...and neither can sign: the backend registrations the allocation
@@ -4978,7 +5135,11 @@ fn bip39_enrollment_refresh_failure_after_allocation_rolls_back_every_sibling() 
             .map(|row| serde_json::from_str(&row).unwrap())
             .collect()
     };
-    assert_eq!(registered.len(), 4, "two registration children, two failed");
+    assert_eq!(
+        registered.len(),
+        5,
+        "three registration children, two failed"
+    );
     for child in &registered {
         let path = match &child.derivation {
             Some(DerivationRef::Bip39Multicurve { path, .. }) => path.clone(),
@@ -5170,9 +5331,10 @@ fn bip39_registration_allocates_both_initial_children_without_a_root_keyref() {
         10_000,
     );
     assert_eq!(result.wallet_id.as_ref(), Some(&wallet_id));
-    assert_eq!(result.public_key_refs.len(), 2);
+    assert_eq!(result.public_key_refs.len(), 3);
     let evm_child = &result.public_key_refs[0];
     let solana_child = &result.public_key_refs[1];
+    let bitcoin_child = &result.public_key_refs[2];
     // The child is a derived account, never a root, at the canonical EVM path.
     assert!(matches!(
         evm_child.derivation,
@@ -5185,6 +5347,21 @@ fn bip39_registration_allocates_both_initial_children_without_a_root_keyref() {
         .unwrap();
     assert_eq!(descriptor.path, "m/44'/60'/0'/0/0");
     assert_eq!(descriptor.lifecycle, AccountLifecycleState::Active);
+    assert!(matches!(
+        bitcoin_child.derivation,
+        Some(DerivationRef::Bip39Multicurve { .. })
+    ));
+    assert_eq!(bitcoin_child.key_spec, KeySpec::Secp256k1);
+    let bitcoin_descriptor = _engine
+        .derived_account_descriptor(bitcoin_child)
+        .unwrap()
+        .unwrap();
+    assert_eq!(bitcoin_descriptor.path, "m/84'/0'/0'/0/0");
+    assert_eq!(bitcoin_descriptor.lifecycle, AccountLifecycleState::Active);
+    assert_eq!(
+        bitcoin_descriptor.supported_crypto_suites,
+        vec![CryptoSuite::Secp256k1Sha256Recoverable]
+    );
     assert!(matches!(
         solana_child.derivation,
         Some(DerivationRef::Bip39Multicurve { .. })
@@ -5265,7 +5442,7 @@ fn failed_bip39_registration_removes_the_provisioned_backend_before_retry() {
     assert_eq!(
         rows,
         vec![("bip44-evm-secp256k1-v1".to_owned(), "TOMBSTONED".to_owned())],
-        "the already-activated EVM sibling is tombstoned and no other row survives"
+        "the already-activated siblings are tombstoned and no other row survives"
     );
 
     connection
@@ -5279,7 +5456,7 @@ fn failed_bip39_registration_removes_the_provisioned_backend_before_retry() {
         &operation("a8"),
         11_000,
     );
-    assert_eq!(retried.public_key_refs.len(), 2);
+    assert_eq!(retried.public_key_refs.len(), 3);
     let retried_evm = engine
         .derived_account_descriptor(&retried.public_key_refs[0])
         .unwrap()
@@ -5288,10 +5465,15 @@ fn failed_bip39_registration_removes_the_provisioned_backend_before_retry() {
         .derived_account_descriptor(&retried.public_key_refs[1])
         .unwrap()
         .unwrap();
+    let retried_bitcoin = engine
+        .derived_account_descriptor(&retried.public_key_refs[2])
+        .unwrap()
+        .unwrap();
     assert_eq!(
         retried_evm.path, "m/44'/60'/0'/0/1",
         "the tombstoned number is never reused"
     );
+    assert_eq!(retried_bitcoin.path, "m/84'/0'/1'/0/0");
     assert_eq!(retried_solana.path, "m/44'/501'/1'/0'");
 }
 
@@ -5362,7 +5544,12 @@ fn bip39_retire_then_sign_is_refused() {
         &operation("ee"),
         10_000,
     );
-    let child = registration.public_key_refs[1].clone();
+    let child = registration
+        .public_key_refs
+        .iter()
+        .find(|key| key.key_spec == KeySpec::Ed25519)
+        .unwrap()
+        .clone();
     complete_account_retire(
         &service,
         &authenticator,
@@ -5405,7 +5592,7 @@ fn bip39_mnemonic_export_seals_words_and_frozen_import_reproduces_vectors() {
         bloom_signer_vectors::BIP39_MNEMONIC,
         10_000,
     );
-    assert_eq!(import_result.public_key_refs.len(), 2);
+    assert_eq!(import_result.public_key_refs.len(), 3);
     let frozen_child = import_result.public_key_refs[0].clone();
     let frozen_descriptor = engine
         .derived_account_descriptor(&frozen_child)
@@ -5578,7 +5765,7 @@ fn bip39_import_accepts_12_to_24_words_and_records_the_entropy_bits() {
         twelve,
         10_200,
     );
-    assert_eq!(result.public_key_refs.len(), 2);
+    assert_eq!(result.public_key_refs.len(), 3);
     let descriptor = engine
         .derived_account_descriptor(&result.public_key_refs[0])
         .unwrap()
@@ -5658,7 +5845,12 @@ fn bip39_solana_child_backup_restore_round_trips_derivation_registry() {
         &operation("b1"),
         10_000,
     );
-    let child = registration.public_key_refs[1].clone();
+    let child = registration
+        .public_key_refs
+        .iter()
+        .find(|key| key.key_spec == KeySpec::Ed25519)
+        .unwrap()
+        .clone();
     let before = engine
         .derived_account_descriptor(&child)
         .unwrap()
@@ -5731,7 +5923,12 @@ fn bip39_solana_child_export_refuses_empty_pinned_keys() {
         &operation("c1"),
         10_000,
     );
-    let child = registration.public_key_refs[1].clone();
+    let child = registration
+        .public_key_refs
+        .iter()
+        .find(|key| key.key_spec == KeySpec::Ed25519)
+        .unwrap()
+        .clone();
     let encrypted_record = registry.local_encrypted_backup(&child).unwrap();
     let enrollment = BackendEnrollmentBackup {
         backend: child.backend.clone(),
@@ -6186,13 +6383,36 @@ fn petal_exact_approvals_outlive_the_key_scope_and_reusable_ones_do_not() {
     let broker = SigningKey::from_bytes(&[7; 32]);
     let (service, engine, _registry) = bip39_service(&authenticator);
     let (wallet_id, _) = register_wallet(&service, &authenticator, operation("c1"), 10_000);
-    // Registration allocates both families; the EVM child is the parent whose
-    // suites this scope can carry.
-    let parent = engine
-        .derived_account_descriptors(&wallet_id)
-        .unwrap()
+    // Registration allocates EVM, Solana, and Bitcoin; only the EVM child may
+    // parent secp256k1 Petal subkeys.
+    let accounts = engine.derived_account_descriptors(&wallet_id).unwrap();
+    let bitcoin_parent = accounts
         .iter()
-        .find(|account| account.key_ref.key_spec == KeySpec::Secp256k1)
+        .find(|account| account.derivation_profile == DerivationProfile::Bip84BitcoinSecp256k1V1)
+        .unwrap()
+        .key_ref
+        .clone();
+    let rejected_scope = PetalKeyScope {
+        wallet_id: wallet_id.clone(),
+        parent_key_ref: bitcoin_parent,
+        package_hash: digest("c2"),
+        route: "/petals/exchange/sign".into(),
+        lineage_id: "pln1_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+        key_slot: Token::new("desk-btc").unwrap(),
+        allowed_routes: vec!["/petals/exchange/sign".into()],
+        allowed_operation_classes: vec![Token::new("exchange-agent").unwrap()],
+        allowed_crypto_suites: vec![CryptoSuite::Secp256k1Sha256Recoverable],
+        maximum_lifetime_ms: DecimalU64::new(20_000),
+        custody_operation_id: operation("c9"),
+    };
+    let btc_err =
+        complete_petal_key_derivation(&service, &authenticator, rejected_scope, None, 10_100)
+            .unwrap_err();
+    assert_eq!(btc_err.code, ProtocolErrorCode::BackendInvalidRequest);
+
+    let parent = accounts
+        .iter()
+        .find(|account| account.derivation_profile == DerivationProfile::Bip44EvmSecp256k1V1)
         .unwrap()
         .key_ref
         .clone();
@@ -6900,7 +7120,7 @@ fn deleted_wallet_restart(legacy: Option<&str>) {
     for key in &deleted_registration.public_key_refs {
         assert!(registry.get(&key.backend, &key.backend_instance).is_err());
     }
-    assert_eq!(engine.derived_account_descriptors(&live).unwrap().len(), 2);
+    assert_eq!(engine.derived_account_descriptors(&live).unwrap().len(), 3);
     for key in &live_registration.public_key_refs {
         assert!(registry.key_is_registered(key).unwrap());
     }

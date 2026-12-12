@@ -494,10 +494,7 @@ impl SignerRpcService {
                         Vec::new()
                     },
                     derivation_profiles: if is_bip39 {
-                        vec![
-                            bloom_signer_api::DerivationProfile::Bip44EvmSecp256k1V1,
-                            bloom_signer_api::DerivationProfile::Bip44SolanaSlip10Ed25519V1,
-                        ]
+                        bloom_signer_api::DerivationProfile::ALL.to_vec()
                     } else {
                         Vec::new()
                     },
@@ -840,6 +837,15 @@ fn chain_addresses(
             Ok(vec![bs58::encode(raw).into_string()])
         }
         bloom_signer_api::KeySpec::Secp256k1 => {
+            if matches!(
+                description.key_ref.derivation,
+                Some(bloom_signer_api::DerivationRef::Bip39Multicurve {
+                    profile: bloom_signer_api::DerivationProfile::Bip84BitcoinSecp256k1V1,
+                    ..
+                })
+            ) {
+                return Ok(Vec::new());
+            }
             let public_key =
                 k256::PublicKey::from_public_key_der(&description.canonical_spki_der.decode())
                     .map_err(|_| {
@@ -986,6 +992,32 @@ mod tests {
             chain_addresses(&description).unwrap(),
             vec!["2VjYCCaH7HpPKVbhXtVJVi64wGUwH3kwk5ETbopKw9Eq"]
         );
+    }
+
+    #[test]
+    fn bitcoin_bip84_key_does_not_emit_an_ethereum_address() {
+        let seed = [0x42u8; 64];
+        let derived = bloom_signer_derive::derive_bitcoin_account(&seed, 0).unwrap();
+        let key_ref = KeyRef {
+            backend: Token::new("local").unwrap(),
+            backend_instance: Token::new("main").unwrap(),
+            locator: "btc-account-0".into(),
+            key_spec: KeySpec::Secp256k1,
+            public_key_fingerprint: Digest32::from_bytes(derived.fingerprint),
+            derivation: Some(bloom_signer_api::DerivationRef::Bip39Multicurve {
+                wallet_seed_ref: Token::new("wallet-1").unwrap(),
+                profile: bloom_signer_api::DerivationProfile::Bip84BitcoinSecp256k1V1,
+                path: derived.path,
+            }),
+        };
+        let description = bloom_signer_backend_api::KeyDescription {
+            key_ref,
+            canonical_spki_der: Base64UrlBytes::from_bytes(&derived.spki_der),
+            public_key_fingerprint: Digest32::from_bytes(derived.fingerprint),
+            supported_crypto_suites: vec![CryptoSuite::Secp256k1Sha256Recoverable],
+        };
+
+        assert!(chain_addresses(&description).unwrap().is_empty());
     }
 
     async fn fixture_with(

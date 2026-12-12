@@ -33,6 +33,9 @@ const HARDENED_OFFSET: u32 = 1 << 31;
 pub const PATH_PURPOSE: u32 = 44;
 pub const PATH_COIN: u32 = 60;
 
+pub const BITCOIN_PATH_PURPOSE: u32 = 84;
+pub const BITCOIN_PATH_COIN: u32 = 0;
+
 #[derive(Debug, Error)]
 pub enum Secp256k1DeriveError {
     #[error("master seed produced an invalid private key")]
@@ -221,6 +224,31 @@ pub fn derive_evm_account(
     Ok(described)
 }
 
+/// Derive the canonical Bitcoin Native SegWit (BIP-84) account
+/// `m/84'/0'/<account>'/0/0`.
+///
+/// Purpose (84'), coin type (0'), and account are hardened; change (0) and
+/// address index (0) are non-hardened, matching the frozen
+/// `bip84-bitcoin-secp256k1-v1` template and `validate_allocated_path`.
+pub fn derive_bitcoin_account(
+    seed: &[u8; SEED_BYTES],
+    account: u32,
+) -> Result<DerivedSecp256k1, Secp256k1DeriveError> {
+    if account >= HARDENED_OFFSET {
+        return Err(Secp256k1DeriveError::InvalidIndex);
+    }
+    let (key, code) = master_secp256k1(seed)?;
+    let (key, code) = hardened_child(&key, &code, BITCOIN_PATH_PURPOSE)?;
+    let (key, code) = hardened_child(&key, &code, BITCOIN_PATH_COIN)?;
+    let (key, code) = hardened_child(&key, &code, account)?;
+    let (key, code) = non_hardened_child(&key, &code, 0)?;
+    let (key, code) = non_hardened_child(&key, &code, 0)?;
+    let mut described = describe_secp256k1(&key);
+    described.chain_code = code;
+    described.path = format!("m/{BITCOIN_PATH_PURPOSE}'/{BITCOIN_PATH_COIN}'/{account}'/0/0");
+    Ok(described)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -247,6 +275,26 @@ mod tests {
             hex::encode(described.compressed_public_key),
             "0339a36013301597daef41fbe593a02cc513d0b55527ec2df1050e2e8ff49c85c2"
         );
+    }
+
+    #[test]
+    fn bitcoin_account_matches_official_bip84_vector() {
+        // Official BIP-84 test vector:
+        // mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+        // m/84'/0'/0'/0/0 -> pubkey 0330d54fd0dd420a6e5f8d3624f5f3482cae350f79d5f0753bf5beef9c2d91af3c
+        let seed = crate::seed_from_mnemonic(
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+        )
+        .unwrap();
+        let derived = derive_bitcoin_account(&seed, 0).unwrap();
+        assert_eq!(derived.path, "m/84'/0'/0'/0/0");
+        assert_eq!(
+            hex::encode(derived.compressed_public_key),
+            "0330d54fd0dd420a6e5f8d3624f5f3482cae350f79d5f0753bf5beef9c2d91af3c"
+        );
+        let account_one = derive_bitcoin_account(&seed, 1).unwrap();
+        assert_eq!(account_one.path, "m/84'/0'/1'/0/0");
+        assert_ne!(*derived.private_key, *account_one.private_key);
     }
 
     #[test]

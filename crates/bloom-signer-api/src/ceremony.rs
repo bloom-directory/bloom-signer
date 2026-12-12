@@ -382,10 +382,12 @@ impl CustodyPrepareRequest {
             }
             return Ok(());
         }
-        if self.derivation_requests.is_empty() || self.derivation_requests.len() > 2 {
+        if self.derivation_requests.is_empty()
+            || self.derivation_requests.len() > crate::DerivationProfile::ALL.len()
+        {
             return Err(ProtocolError::new(
                 ProtocolErrorCode::MalformedFrame,
-                "AccountAllocate requires one or two derivation requests",
+                "AccountAllocate requires between one and all supported derivation requests",
             ));
         }
         if self.wallet_id.is_none() {
