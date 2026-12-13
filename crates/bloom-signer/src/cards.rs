@@ -236,11 +236,15 @@ fn seal_release(
 }
 
 fn initialize(db: Connection) -> Result<State, ProtocolError> {
+    // 0.5.x stored saved travelers in a separate `travelers` table with the
+    // legacy `bloom-traveler-record/v1` AAD; drop it under `secure_delete=ON`
+    // so orphaned encrypted PII is not left behind on upgrade.
     db.execute_batch("PRAGMA synchronous=FULL; PRAGMA journal_mode=DELETE; PRAGMA secure_delete=ON;
       CREATE TABLE IF NOT EXISTS container (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS cards (id TEXT PRIMARY KEY, public TEXT NOT NULL, encrypted TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS records (id TEXT PRIMARY KEY, public TEXT NOT NULL, encrypted TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS operations (id TEXT PRIMARY KEY, digest TEXT NOT NULL, state TEXT NOT NULL);").map_err(storage)?;
+      CREATE TABLE IF NOT EXISTS operations (id TEXT PRIMARY KEY, digest TEXT NOT NULL, state TEXT NOT NULL);
+      DROP TABLE IF EXISTS travelers;").map_err(storage)?;
     // Completed results are kept briefly for replay after a lost response.
     let has_result: bool = db
         .query_row(
@@ -1357,5 +1361,33 @@ mod tests {
         ] {
             assert_eq!(super::card_brand(number), brand, "{number}");
         }
+    }
+
+    #[test]
+    fn initialize_drops_legacy_travelers_table_and_preserves_cards() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE cards (id TEXT PRIMARY KEY, public TEXT NOT NULL, encrypted TEXT NOT NULL);
+             CREATE TABLE travelers (id TEXT PRIMARY KEY, public TEXT NOT NULL, encrypted TEXT NOT NULL);
+             INSERT INTO cards VALUES ('c1', '{}', '{}');
+             INSERT INTO travelers VALUES ('t1', '{}', '{\"ct\":\"secret\"}');",
+        )
+        .unwrap();
+
+        let state = super::initialize(db).unwrap();
+        let has_travelers: bool = state
+            .db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='travelers')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(!has_travelers, "legacy travelers table must be dropped");
+        let card_count: u32 = state
+            .db
+            .query_row("SELECT COUNT(*) FROM cards WHERE id='c1'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(card_count, 1, "existing saved cards must survive upgrade");
     }
 }
