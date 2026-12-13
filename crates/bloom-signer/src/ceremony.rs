@@ -367,8 +367,8 @@ impl SignerCeremonyService {
     pub fn card_list(&self) -> Result<Vec<bloom_signer_api::CardPublic>, ProtocolError> {
         self.cards.list()
     }
-    pub fn traveler_list(&self) -> Result<Vec<bloom_signer_api::TravelerPublic>, ProtocolError> {
-        self.cards.travelers()
+    pub fn record_list(&self) -> Result<Vec<bloom_signer_api::RecordPublic>, ProtocolError> {
+        self.cards.records()
     }
 
     pub fn card_status(
@@ -397,7 +397,7 @@ impl SignerCeremonyService {
             matches!(
                 request.effect,
                 bloom_signer_api::CardEffect::Add { .. }
-                    | bloom_signer_api::CardEffect::SaveTraveler { .. }
+                    | bloom_signer_api::CardEffect::SaveRecord { .. }
             ),
         )?;
         self.cards.prepare(request, now_ms)
