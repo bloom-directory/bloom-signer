@@ -185,6 +185,18 @@ pub enum CardEffect {
         recipient_key: Base64UrlBytes,
         agent_description: String,
     },
+    /// Authorize one shopping purchase in a single passkey tap: release the
+    /// named person/item records and saved card (with CVC) for `shop_origin`,
+    /// capped at `max_total_minor` in `currency`.
+    CheckoutBundle {
+        card_id: Token,
+        record_ids: Vec<Token>,
+        shop_origin: String,
+        max_total_minor: u64,
+        currency: String,
+        recipient_key: Base64UrlBytes,
+        agent_description: String,
+    },
     /// Authorize the private human view only. Never release a saved card.
     /// Without a card, the human takes over the browser for a step such as a
     /// login or a verification code.
@@ -208,16 +220,18 @@ impl CardEffect {
             Self::FillRecord { .. } => CeremonyKind::CardCheckout,
             Self::Add { .. } => CeremonyKind::CardAdd,
             Self::Delete { .. } => CeremonyKind::CardDelete,
-            Self::Checkout { .. } | Self::ManualCheckout { .. } | Self::SiteCheckout { .. } => {
-                CeremonyKind::CardCheckout
-            }
+            Self::Checkout { .. }
+            | Self::CheckoutBundle { .. }
+            | Self::ManualCheckout { .. }
+            | Self::SiteCheckout { .. } => CeremonyKind::CardCheckout,
         }
     }
     pub fn card_id(&self) -> Option<&Token> {
         match self {
             Self::Add { card_id, .. }
             | Self::Delete { card_id }
-            | Self::Checkout { card_id, .. } => Some(card_id),
+            | Self::Checkout { card_id, .. }
+            | Self::CheckoutBundle { card_id, .. } => Some(card_id),
             Self::ManualCheckout { card_id, .. } => card_id.as_ref(),
             Self::SiteCheckout { .. }
             | Self::SaveRecord { .. }
@@ -293,6 +307,34 @@ impl CardEffect {
                     return Err(ProtocolError::new(
                         ProtocolErrorCode::MalformedFrame,
                         "invalid checkout binding",
+                    ));
+                }
+                Ok(())
+            }
+            Self::CheckoutBundle {
+                record_ids,
+                shop_origin,
+                max_total_minor,
+                currency,
+                recipient_key,
+                agent_description,
+                ..
+            } => {
+                let unique: std::collections::BTreeSet<&str> =
+                    record_ids.iter().map(Token::as_str).collect();
+                if record_ids.is_empty()
+                    || record_ids.len() > 8
+                    || unique.len() != record_ids.len()
+                    || !crate::is_https_origin(shop_origin)
+                    || *max_total_minor == 0
+                    || currency.len() != 3
+                    || !currency.bytes().all(|b| b.is_ascii_uppercase())
+                    || recipient_key.decode().len() != 32
+                    || agent_description.len() > 1024
+                {
+                    return Err(ProtocolError::new(
+                        ProtocolErrorCode::MalformedFrame,
+                        "invalid checkout bundle binding",
                     ));
                 }
                 Ok(())
