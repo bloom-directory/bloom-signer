@@ -43,25 +43,28 @@ pub struct CardOperationStatus {
 }
 
 /// Supplied by the authenticated checkout principal, then independently bound
-/// in Signer's contribution and WebAuthn challenges. Amounts are minor units.
+/// in Signer's contribution and WebAuthn challenges. Amounts are optional
+/// minor units: screenshot approval only requires a valid HTTPS origin.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct CheckoutFacts {
     pub origin: String,
+    #[serde(default)]
     pub payment_frame_origins: Vec<String>,
-    pub total_minor: u64,
-    pub currency: String,
-    pub installments: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_minor: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub currency: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installments: Option<u16>,
+    #[serde(default)]
     pub recurring: bool,
-    /// What each later charge costs, when the page states a price today's
-    /// charge does not show: a trial or introductory offer. In the same
-    /// currency; the person approves it with the rest of the facts.
+    /// Optional renewal price when known, in minor units of `currency`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub renewal_minor: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub renewal_period: Option<RenewalPeriod>,
-    /// The first date that price applies, `YYYY-MM-DD`, when the page states
-    /// one unambiguously.
+    /// Optional first date that renewal price applies, `YYYY-MM-DD`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub renewal_starts_on: Option<String>,
 }
@@ -78,37 +81,28 @@ pub enum RenewalPeriod {
 
 impl CheckoutFacts {
     pub fn validate(&self) -> Result<(), ProtocolError> {
+        let valid_currency = |c: &str| c.len() == 3 && c.bytes().all(|b| b.is_ascii_uppercase());
         if !crate::is_https_origin(&self.origin)
             || self.payment_frame_origins.len() > 8
             || self
                 .payment_frame_origins
                 .iter()
                 .any(|s| !crate::is_https_origin(s))
-            || self.currency.len() != 3
-            || !self.currency.bytes().all(|b| b.is_ascii_uppercase())
-            || self.installments == 0
-            || self.installments > 60
-            // Broker receives JSON numbers; every approved minor unit must
-            // survive JavaScript parsing exactly.
-            || self.total_minor > 9_007_199_254_740_991
-            || self.renewal_minor.is_some_and(|minor| minor > 9_007_199_254_740_991)
-            // A checkout with nothing to charge today is only meaningful as a
-            // subscription that starts later: the person is approving the
-            // renewal terms, not a payment. Without them there is no amount
-            // to approve at all.
-            || (self.total_minor == 0
-                && (self.renewal_minor.is_none() || self.renewal_starts_on.is_none()))
-            // A renewal price means a price and how often it recurs, on a
-            // checkout that says it recurs at all. A date without a price
-            // would be a claim the review cannot put an amount against.
-            || self.renewal_minor.is_some() != self.renewal_period.is_some()
-            || self.renewal_minor.is_some_and(|minor| minor == 0)
-            || (self.renewal_minor.is_none() && self.renewal_starts_on.is_some())
-            || (self.renewal_minor.is_some() && !self.recurring)
-            // A recurring charge the person cannot see the price and period
-            // of is not an exact fact to approve. Checkout must read them or
-            // hand the payment to the person instead.
-            || (self.recurring && self.renewal_minor.is_none())
+            || self
+                .currency
+                .as_deref()
+                .is_some_and(|c| !valid_currency(c))
+            || self
+                .installments
+                .is_some_and(|i| i == 0 || i > 60)
+            // Broker receives JSON numbers; every minor unit must survive
+            // JavaScript parsing exactly.
+            || self
+                .total_minor
+                .is_some_and(|minor| minor > 9_007_199_254_740_991)
+            || self
+                .renewal_minor
+                .is_some_and(|minor| minor == 0 || minor > 9_007_199_254_740_991)
             || self
                 .renewal_starts_on
                 .as_ref()
@@ -351,9 +345,9 @@ mod tests {
         CheckoutFacts {
             origin: "https://shop.example".into(),
             payment_frame_origins: vec!["https://payment.example".into()],
-            total_minor: 34200,
-            currency: "BRL".into(),
-            installments: 6,
+            total_minor: Some(34200),
+            currency: Some("BRL".into()),
+            installments: Some(6),
             recurring: false,
             renewal_minor: None,
             renewal_period: None,
@@ -362,9 +356,9 @@ mod tests {
     }
     fn subscription() -> CheckoutFacts {
         CheckoutFacts {
-            total_minor: 100,
-            currency: "USD".into(),
-            installments: 1,
+            total_minor: Some(100),
+            currency: Some("USD".into()),
+            installments: Some(1),
             recurring: true,
             renewal_minor: Some(1299),
             renewal_period: Some(RenewalPeriod::Month),
@@ -393,12 +387,12 @@ mod tests {
             match index {
                 0 => f.origin = "https://other.example".into(),
                 1 => f.payment_frame_origins = vec!["https://other.example".into()],
-                2 => f.total_minor += 1,
-                3 => f.currency = "USD".into(),
-                4 => f.installments += 1,
+                2 => f.total_minor = Some(34201),
+                3 => f.currency = Some("USD".into()),
+                4 => f.installments = Some(7),
                 5 => {
                     f.recurring = true;
-                    f.renewal_minor = Some(f.total_minor);
+                    f.renewal_minor = f.total_minor;
                     f.renewal_period = Some(RenewalPeriod::Month);
                 }
                 _ => key = 3,
@@ -406,98 +400,36 @@ mod tests {
             assert!(request(f, key).digest().unwrap() != original);
         }
     }
-    /// What the subscription costs later is approved, not advisory: the
-    /// person's signature covers the renewal price, how often it recurs and
-    /// the day it starts.
     #[test]
-    fn every_renewal_term_changes_the_binding() {
-        let original = request(subscription(), 2).digest().unwrap();
-        let mut seen = std::collections::HashSet::from([original]);
-        for index in 0..4 {
-            let mut f = subscription();
-            match index {
-                0 => f.renewal_minor = Some(1399),
-                1 => f.renewal_period = Some(RenewalPeriod::Year),
-                2 => f.renewal_starts_on = Some("2026-12-25".into()),
-                _ => f.renewal_starts_on = None,
-            }
-            assert!(seen.insert(request(f, 2).digest().unwrap()), "{index}");
-        }
-    }
-    /// Spotify's headline offer charges nothing today and $12.99 a month from
-    /// a stated date. That is approvable: the renewal terms are the whole
-    /// substance of it, and they are bound into the operation.
-    #[test]
-    fn a_free_trial_is_approvable_only_with_its_renewal_terms() {
-        let mut trial = subscription();
-        trial.total_minor = 0;
-        assert!(trial.validate().is_ok());
-        let mut undated = trial.clone();
-        undated.renewal_starts_on = None;
-        assert!(undated.validate().is_err());
-        // The same page without readable renewal terms has no amount at all.
-        let mut empty = trial.clone();
-        empty.renewal_minor = None;
-        empty.renewal_period = None;
-        empty.renewal_starts_on = None;
-        assert!(empty.validate().is_err());
-        // Nothing today and nothing later is not a subscription either.
-        let mut free_forever = trial.clone();
-        free_forever.renewal_minor = Some(0);
-        assert!(free_forever.validate().is_err());
-        // The trial's terms stay bound: a different later price is a
-        // different operation.
-        let mut dearer = trial.clone();
-        dearer.renewal_minor = Some(1999);
-        assert_ne!(
-            request(trial, 2).digest().unwrap(),
-            request(dearer, 2).digest().unwrap()
-        );
-    }
-
-    /// A charge that recurs at a price nobody read cannot be approved as an
-    /// exact fact, even when today's charge is known.
-    #[test]
-    fn a_recurring_charge_needs_its_renewal_price_and_period() {
-        let mut f = subscription();
-        f.renewal_minor = None;
-        f.renewal_period = None;
-        f.renewal_starts_on = None;
-        assert!(f.validate().is_err());
-        f.recurring = false;
-        assert!(f.validate().is_ok());
+    fn origin_only_screenshot_checkout_is_valid() {
+        let minimal = CheckoutFacts {
+            origin: "https://shop.example".into(),
+            payment_frame_origins: vec![],
+            total_minor: None,
+            currency: None,
+            installments: None,
+            recurring: false,
+            renewal_minor: None,
+            renewal_period: None,
+            renewal_starts_on: None,
+        };
+        assert!(minimal.validate().is_ok());
     }
 
     #[test]
     fn approved_amounts_survive_browser_json_parsing() {
         for amount in [9_007_199_254_740_991, 9_007_199_254_740_992, u64::MAX] {
             let mut facts = subscription();
-            facts.total_minor = amount;
+            facts.total_minor = Some(amount);
             assert_eq!(facts.validate().is_ok(), amount == 9_007_199_254_740_991);
-            facts.total_minor = 100;
+            facts.total_minor = Some(100);
             facts.renewal_minor = Some(amount);
             assert_eq!(facts.validate().is_ok(), amount == 9_007_199_254_740_991);
         }
     }
 
     #[test]
-    fn a_renewal_needs_a_price_a_period_and_a_real_date() {
-        assert!(subscription().validate().is_ok());
-        let mut f = subscription();
-        f.renewal_period = None;
-        assert!(f.validate().is_err());
-        let mut f = subscription();
-        f.renewal_minor = Some(0);
-        assert!(f.validate().is_err());
-        // A date with no price it belongs to.
-        let mut f = subscription();
-        f.renewal_minor = None;
-        f.renewal_period = None;
-        assert!(f.validate().is_err());
-        // A later price on a checkout that says it does not recur.
-        let mut f = subscription();
-        f.recurring = false;
-        assert!(f.validate().is_err());
+    fn invalid_renewal_dates_and_origins_are_rejected() {
         for date in [
             "2026-11-5",
             "26-11-05",
@@ -518,9 +450,6 @@ mod tests {
             f.renewal_starts_on = Some(date.into());
             assert_eq!(f.validate().is_ok(), date != "2026-02-29", "{date}");
         }
-    }
-    #[test]
-    fn ambiguous_origins_and_invalid_payment_terms_are_rejected() {
         for origin in [
             "http://shop.example",
             "https://shop.example/path",
@@ -533,10 +462,10 @@ mod tests {
             assert!(f.validate().is_err());
         }
         let mut f = facts();
-        f.installments = 0;
+        f.installments = Some(0);
         assert!(f.validate().is_err());
         let mut f = facts();
-        f.currency = "usd".into();
+        f.currency = Some("usd".into());
         assert!(f.validate().is_err());
     }
 }

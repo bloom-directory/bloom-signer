@@ -1,4 +1,4 @@
-//! Card-only custody. No wallet state, persisted CVC, or reusable release.
+//! Card-only custody. Encrypted card details (including CVC) under passkey PRF.
 use crate::{
     custody::{EncryptedBlob, decrypt, encrypt},
     hpke::{CUSTODY_INPUT_INFO, CUSTODY_OUTPUT_INFO, HpkeRecipient, seal_to_recipient},
@@ -53,6 +53,17 @@ pub struct CardDetails {
     pub expiry_month: u8,
     pub expiry_year: u16,
     pub name: String,
+    /// Optional only when deserializing a legacy card saved before CVC storage.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub cvc: String,
+}
+fn valid_cvc(number: &str, cvc: &str) -> bool {
+    let lengths = match card_brand(number) {
+        "Amex" => 4..=4,
+        "Card" => 3..=4,
+        _ => 3..=3,
+    };
+    lengths.contains(&cvc.len()) && cvc.bytes().all(|b| b.is_ascii_digit())
 }
 impl CardDetails {
     fn validate(&self, now_ms: u64) -> Result<(), ProtocolError> {
@@ -129,9 +140,22 @@ struct PrivateInput {
 }
 #[derive(Serialize)]
 struct Release<'a> {
-    #[serde(flatten)]
-    card: &'a CardDetails,
+    number: &'a str,
+    expiry_month: u8,
+    expiry_year: u16,
+    name: &'a str,
     cvc: &'a str,
+}
+impl<'a> Release<'a> {
+    fn new(card: &'a CardDetails, cvc: &'a str) -> Self {
+        Self {
+            number: &card.number,
+            expiry_month: card.expiry_month,
+            expiry_year: card.expiry_year,
+            name: &card.name,
+            cvc,
+        }
+    }
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -351,15 +375,10 @@ fn check_fill(
             "a login is filled only on its own site",
         ));
     }
-    // Checkout hides a document number from the agent after typing it. The
-    // other document fields are too short to hide, so they stay private.
-    if agent_visible
-        && (public.kind == RecordKind::Login
-            || scope
-                .fields
-                .iter()
-                .any(|f| f.is_document() && *f != RecordField::DocumentNumber))
-    {
+    // Logins never appear on the agent's page. Person fields (including
+    // document metadata) may be filled after approval; Checkout hides
+    // document_number from the agent after typing it.
+    if agent_visible && public.kind == RecordKind::Login {
         return Err(error(
             ProtocolErrorCode::BackendInvalidRequest,
             "this record cannot be shown to the agent",
@@ -1185,23 +1204,34 @@ impl CardCeremonies {
                 }
             }
             CardEffect::Add { card_id, label } => {
-                if input.cvc.is_some() {
-                    return Err(error(
-                        ProtocolErrorCode::MalformedFrame,
-                        "CVC cannot be stored",
-                    ));
-                }
                 let card = input.card.as_ref().ok_or_else(|| {
                     error(ProtocolErrorCode::MalformedFrame, "card details required")
                 })?;
                 card.validate(now_ms)?;
+                let cvc = if !card.cvc.is_empty() {
+                    card.cvc.as_str()
+                } else if let Some(cvc) = input.cvc.as_deref() {
+                    cvc
+                } else {
+                    ""
+                };
+                if !cvc.is_empty() && !valid_cvc(&card.number, cvc) {
+                    return Err(error(ProtocolErrorCode::MalformedFrame, "invalid CVC"));
+                }
+                let stored = CardDetails {
+                    number: card.number.clone(),
+                    expiry_month: card.expiry_month,
+                    expiry_year: card.expiry_year,
+                    name: card.name.clone(),
+                    cvc: cvc.to_owned(),
+                };
                 let public = CardPublic {
                     card_id: card_id.clone(),
                     label: label.clone(),
-                    brand: card_brand(&card.number).into(),
-                    last4: card.number[card.number.len() - 4..].into(),
+                    brand: card_brand(&stored.number).into(),
+                    last4: stored.number[stored.number.len() - 4..].into(),
                 };
-                let plaintext = Zeroizing::new(serde_json::to_vec(card).map_err(malformed)?);
+                let plaintext = Zeroizing::new(serde_json::to_vec(&stored).map_err(malformed)?);
                 let encrypted = encrypt(&key, &plaintext, &card_aad(&container_id, card_id)?)?;
                 tx.execute(
                     "INSERT OR REPLACE INTO cards VALUES (?1,?2,?3)",
@@ -1235,10 +1265,6 @@ impl CardCeremonies {
                         "checkout cannot replace card details",
                     ));
                 }
-                let cvc = input
-                    .cvc
-                    .as_deref()
-                    .ok_or_else(|| error(ProtocolErrorCode::MalformedFrame, "CVC required"))?;
                 let raw: String = tx
                     .query_row(
                         "SELECT encrypted FROM cards WHERE id=?1",
@@ -1253,16 +1279,17 @@ impl CardCeremonies {
                     Zeroizing::new(decrypt(&key, &blob, &card_aad(&container_id, card_id)?)?);
                 let card: CardDetails = serde_json::from_slice(&plaintext).map_err(malformed)?;
                 card.validate(now_ms)?;
-                let lengths = match card_brand(&card.number) {
-                    "Amex" => 4..=4,
-                    "Card" => 3..=4,
-                    _ => 3..=3,
-                };
-                if !lengths.contains(&cvc.len()) || !cvc.bytes().all(|b| b.is_ascii_digit()) {
+                let cvc = input
+                    .cvc
+                    .as_deref()
+                    .map(String::as_str)
+                    .or_else(|| (!card.cvc.is_empty()).then_some(card.cvc.as_str()))
+                    .ok_or_else(|| error(ProtocolErrorCode::MalformedFrame, "CVC required"))?;
+                if !valid_cvc(&card.number, cvc) {
                     return Err(error(ProtocolErrorCode::MalformedFrame, "invalid CVC"));
                 }
                 let release = Zeroizing::new(
-                    serde_json::to_vec(&Release { card: &card, cvc }).map_err(malformed)?,
+                    serde_json::to_vec(&Release::new(&card, cvc)).map_err(malformed)?,
                 );
                 output = Some(seal_release(
                     &pending.request,
