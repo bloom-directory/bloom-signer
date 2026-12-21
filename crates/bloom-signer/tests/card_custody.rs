@@ -634,9 +634,9 @@ fn first_cardless_approval_enrolls_without_storing_a_card() {
             facts: CheckoutFacts {
                 origin: "https://shop.example".into(),
                 payment_frame_origins: vec![],
-                total_minor: 199,
-                currency: "USD".into(),
-                installments: 1,
+                total_minor: Some(199),
+                currency: Some("USD".into()),
+                installments: Some(1),
                 recurring: false,
                 renewal_minor: None,
                 renewal_period: None,
@@ -684,9 +684,9 @@ fn takeover_and_site_checkout_release_nothing_and_reject_card_input() {
         facts: CheckoutFacts {
             origin: "https://shop.example".into(),
             payment_frame_origins: vec![],
-            total_minor: 4990,
-            currency: "CHF".into(),
-            installments: 1,
+            total_minor: Some(4990),
+            currency: Some("CHF".into()),
+            installments: Some(1),
             recurring: false,
             renewal_minor: None,
             renewal_period: None,
@@ -904,9 +904,9 @@ fn checkout(s: &CardCeremonies, op: u8) -> (SignerPreparedCustody, HpkeRecipient
                     facts: CheckoutFacts {
                         origin: "https://merchant.example".into(),
                         payment_frame_origins: vec!["https://payments.example".into()],
-                        total_minor: 199,
-                        currency: "USD".into(),
-                        installments: 1,
+                        total_minor: Some(199),
+                        currency: Some("USD".into()),
+                        installments: Some(1),
                         recurring: false,
                         renewal_minor: None,
                         renewal_period: None,
@@ -1100,7 +1100,7 @@ fn failure_after_consumption_records_failed() {
     );
 }
 #[test]
-fn invalid_luhn_expiry_and_cvc_enrollment_are_rejected() {
+fn invalid_luhn_expiry_and_invalid_cvc_enrollment_are_rejected() {
     for case in 0..3 {
         let s = service();
         let p = s.prepare(add(1, "card-one"), NOW).unwrap();
@@ -1111,16 +1111,46 @@ fn invalid_luhn_expiry_and_cvc_enrollment_are_rejected() {
                 .unwrap()
                 .decode(),
         );
-        let mut input = private(&auth, true, case == 2);
+        let mut input = private(&auth, true, false);
         if case == 0 {
             input["card"]["number"] = serde_json::json!("4242424242424241");
         }
         if case == 1 {
             input["card"]["expiry_year"] = serde_json::json!(2020);
         }
+        if case == 2 {
+            input["card"]["cvc"] = serde_json::json!("12");
+        }
         assert!(s.complete(complete(&auth, &p, input, 1), NOW + 1).is_err());
         assert!(s.list().unwrap().is_empty());
     }
+}
+
+#[test]
+fn stored_cvc_releases_at_checkout_without_retyping() {
+    let s = service();
+    let p = s.prepare(add(1, "card-one"), NOW).unwrap();
+    let auth = VirtualAuthenticator::generate_with_user_handle(
+        &p.webauthn_options
+            .registration_user_handle
+            .as_ref()
+            .unwrap()
+            .decode(),
+    );
+    let mut input = private(&auth, true, false);
+    input["card"]["cvc"] = serde_json::json!("456");
+    s.complete(complete(&auth, &p, input, 1), NOW + 1).unwrap();
+    let (p, recipient) = checkout(&s, 2);
+    // No CVC passed at checkout time: Signer releases the stored encrypted CVC.
+    let result = s
+        .complete(
+            complete(&auth, &p, private(&auth, false, false), 2),
+            NOW + 3,
+        )
+        .unwrap();
+    let released = open_release(&p, &result, recipient);
+    assert_eq!(released["number"], "4242424242424242");
+    assert_eq!(released["cvc"], "456");
 }
 #[test]
 fn restart_preserves_cards_and_replay_consumption_and_delete_keeps_container() {
@@ -1437,8 +1467,8 @@ fn checkout_bundle_releases_card_and_records_and_enforces_check_fill() {
                 .map(|id| Token::new(id).unwrap())
                 .collect(),
             shop_origin: shop_origin.into(),
-            max_total_minor: 12_500,
-            currency: "USD".into(),
+            max_total_minor: Some(12_500),
+            currency: Some("USD".into()),
             recipient_key: recipient.public_key().clone(),
             agent_description: "Book flight".into(),
         }
@@ -1579,8 +1609,8 @@ fn checkout_bundle_validates_cvc_item_record_ids_and_cap() {
                 .map(|id| Token::new(id).unwrap())
                 .collect(),
             shop_origin: "https://shop.example".into(),
-            max_total_minor,
-            currency: "USD".into(),
+            max_total_minor: Some(max_total_minor),
+            currency: Some("USD".into()),
             recipient_key: recipient.public_key().clone(),
             agent_description: "Order".into(),
         }
