@@ -149,10 +149,31 @@ impl Drop for SignerConfig {
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
     let cli = Cli::parse();
-    if let Some(Command::Admin(command)) = cli.command {
-        if let Err(error) = admin::run_cli(command).await {
-            eprintln!("Bloom Signer administration failed: {error}");
-            std::process::exit(1);
+    if let Some(command) = cli.command {
+        match command {
+            Command::Admin(command) => {
+                if let Err(error) = admin::run_cli(command).await {
+                    eprintln!("Bloom Signer administration failed: {error}");
+                    std::process::exit(1);
+                }
+            }
+            Command::ResetCards { state_dir, yes } => {
+                let dir = match state_dir
+                    .or_else(|| std::env::var_os("BLOOM_SIGNER_STATE_DIR").map(PathBuf::from))
+                {
+                    Some(dir) => dir,
+                    None => {
+                        eprintln!(
+                            "Card store reset failed: pass --state-dir or set BLOOM_SIGNER_STATE_DIR"
+                        );
+                        std::process::exit(1);
+                    }
+                };
+                if let Err(error) = reset_cards_store(&dir, yes) {
+                    eprintln!("Card store reset failed: {error}");
+                    std::process::exit(1);
+                }
+            }
         }
         return;
     }
@@ -242,6 +263,50 @@ struct Cli {
 enum Command {
     /// Inspect or change the installed Signer's ceremony surface.
     Admin(admin::AdminCli),
+    /// Permanently delete saved cards and contact records (cards.sqlite3) without touching wallet keys.
+    /// Stop bloom-signer first before running this command.
+    ResetCards {
+        /// Signer state directory containing cards.sqlite3 (defaults to BLOOM_SIGNER_STATE_DIR).
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+        /// Confirm permanent deletion of saved cards and contact records.
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
+fn reset_cards_store(state_dir: &Path, confirmed: bool) -> Result<(), String> {
+    if !confirmed {
+        return Err(
+            "Pass --yes to permanently delete saved cards and records (wallet keys are untouched)"
+                .to_owned(),
+        );
+    }
+    if !state_dir.is_dir() {
+        return Err(format!(
+            "State directory does not exist: {}",
+            state_dir.display()
+        ));
+    }
+    let mut removed = 0usize;
+    for name in [
+        "cards.sqlite3",
+        "cards.sqlite3-journal",
+        "cards.sqlite3-wal",
+        "cards.sqlite3-shm",
+    ] {
+        let path = state_dir.join(name);
+        if path.exists() {
+            fs::remove_file(&path)
+                .map_err(|err| format!("Failed to remove {}: {err}", path.display()))?;
+            removed += 1;
+        }
+    }
+    println!(
+        "Reset card store in {} ({removed} file(s) removed; wallet keys untouched).",
+        state_dir.display()
+    );
+    Ok(())
 }
 
 #[cfg(test)]
@@ -274,6 +339,35 @@ mod cli_tests {
         assert!(
             Cli::try_parse_from(["bloom-signer", "admin", "status", "--login-uid", "0"]).is_err()
         );
+        assert!(
+            Cli::try_parse_from([
+                "bloom-signer",
+                "reset-cards",
+                "--state-dir",
+                "/tmp/signer",
+                "--yes"
+            ])
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn reset_cards_removes_only_card_store_and_preserves_wallet_db() {
+        let dir = tempfile::tempdir().unwrap();
+        let wallet_db = dir.path().join("signer.db");
+        let cards_db = dir.path().join("cards.sqlite3");
+        let cards_journal = dir.path().join("cards.sqlite3-journal");
+        fs::write(&wallet_db, b"wallet-keys").unwrap();
+        fs::write(&cards_db, b"cards").unwrap();
+        fs::write(&cards_journal, b"journal").unwrap();
+
+        assert!(reset_cards_store(dir.path(), false).is_err());
+        assert!(cards_db.exists());
+
+        reset_cards_store(dir.path(), true).unwrap();
+        assert!(!cards_db.exists());
+        assert!(!cards_journal.exists());
+        assert_eq!(fs::read(&wallet_db).unwrap(), b"wallet-keys");
     }
 
     #[test]

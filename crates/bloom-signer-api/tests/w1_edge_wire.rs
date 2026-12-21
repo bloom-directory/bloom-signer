@@ -602,9 +602,9 @@ fn signer_requests() -> Vec<BrokerSignerRequest> {
                 facts: CheckoutFacts {
                     origin: "https://merchant.example".into(),
                     payment_frame_origins: vec!["https://payments.example".into()],
-                    total_minor: 199,
-                    currency: "USD".into(),
-                    installments: 1,
+                    total_minor: Some(199),
+                    currency: Some("USD".into()),
+                    installments: Some(1),
                     recurring: false,
                     renewal_minor: None,
                     renewal_period: None,
