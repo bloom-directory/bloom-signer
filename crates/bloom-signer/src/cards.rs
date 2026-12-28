@@ -322,10 +322,8 @@ fn record_aad(
     container_id: &Digest32,
     record_id: &Token,
     kind: RecordKind,
-    origin: Option<&str>,
 ) -> Result<Vec<u8>, ProtocolError> {
-    serde_jcs::to_vec(&("bloom-record/v1", container_id, record_id, kind, origin))
-        .map_err(malformed)
+    serde_jcs::to_vec(&("bloom-record/v1", container_id, record_id, kind)).map_err(malformed)
 }
 /// Where and to whom a saved record may be released.
 fn check_fill(
@@ -333,32 +331,13 @@ fn check_fill(
     scope: &FillScope,
     agent_visible: bool,
 ) -> Result<(), ProtocolError> {
-    if public
-        .origin
-        .as_ref()
-        .is_some_and(|origin| *origin != scope.origin)
-    {
-        return Err(error(
-            ProtocolErrorCode::BackendInvalidRequest,
-            "record is saved for another site",
-        ));
-    }
-    // The approval page shows a login's website only, so no other frame may
-    // receive it.
-    if public.kind == RecordKind::Login && scope.frame_origins != [scope.origin.clone()] {
-        return Err(error(
-            ProtocolErrorCode::BackendInvalidRequest,
-            "a login is filled only on its own site",
-        ));
-    }
     // Checkout hides a document number from the agent after typing it. The
     // other document fields are too short to hide, so they stay private.
     if agent_visible
-        && (public.kind == RecordKind::Login
-            || scope
-                .fields
-                .iter()
-                .any(|f| f.is_document() && *f != RecordField::DocumentNumber))
+        && scope
+            .fields
+            .iter()
+            .any(|f| f.is_document() && *f != RecordField::DocumentNumber)
     {
         return Err(error(
             ProtocolErrorCode::BackendInvalidRequest,
@@ -645,7 +624,6 @@ impl CardCeremonies {
                 request.effect,
                 CardEffect::Add { .. }
                     | CardEffect::SaveRecord { .. }
-                    | CardEffect::ManualCheckout { card_id: None, .. }
                     | CardEffect::SiteCheckout { .. }
             )
         {
@@ -665,31 +643,6 @@ impl CardCeremonies {
                 .map_err(storage)?,
             None => true,
         };
-        if let CardEffect::SaveRecord {
-            record_id,
-            record_kind,
-            ..
-        } = &request.effect
-        {
-            let existing_record: Option<String> = state
-                .db
-                .query_row(
-                    "SELECT public FROM records WHERE id=?1",
-                    [record_id.as_str()],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(storage)?;
-            if let Some(public) = existing_record {
-                let public: RecordPublic = serde_json::from_str(&public).map_err(malformed)?;
-                if public.kind != *record_kind {
-                    return Err(error(
-                        ProtocolErrorCode::OperationIdConflict,
-                        "saved record cannot change kind",
-                    ));
-                }
-            }
-        }
         if let CardEffect::FillRecord { record_id, .. } | CardEffect::DeleteRecord { record_id } =
             &request.effect
         {
@@ -1074,30 +1027,15 @@ impl CardCeremonies {
                 record_id,
                 record_kind: kind,
                 label,
-                origin,
             } => {
                 let record = input.record.as_ref().ok_or_else(|| {
                     error(ProtocolErrorCode::MalformedFrame, "record details required")
                 })?;
-                record.validate(*kind)?;
-                let count: u32 = tx
-                    .query_row(
-                        "SELECT COUNT(*) FROM records WHERE id<>?1",
-                        [record_id.as_str()],
-                        |r| r.get(0),
-                    )
-                    .map_err(storage)?;
-                if count >= 64 {
-                    return Err(error(
-                        ProtocolErrorCode::BackendInvalidRequest,
-                        "record limit reached",
-                    ));
-                }
+                record.validate()?;
                 let public = RecordPublic {
                     record_id: record_id.clone(),
                     kind: *kind,
                     label: label.clone(),
-                    origin: origin.clone(),
                     fields: record.fields(),
                     revision: URL_SAFE_NO_PAD.encode(random::<16>()),
                 };
@@ -1105,7 +1043,7 @@ impl CardCeremonies {
                 let encrypted = encrypt(
                     &key,
                     &plaintext,
-                    &record_aad(&container_id, record_id, *kind, origin.as_deref())?,
+                    &record_aad(&container_id, record_id, *kind)?,
                 )?;
                 tx.execute(
                     "INSERT OR REPLACE INTO records VALUES (?1,?2,?3)",
@@ -1147,16 +1085,11 @@ impl CardCeremonies {
                 let plaintext = Zeroizing::new(decrypt(
                     &key,
                     &blob,
-                    &record_aad(
-                        &container_id,
-                        record_id,
-                        public.kind,
-                        public.origin.as_deref(),
-                    )?,
+                    &record_aad(&container_id, record_id, public.kind)?,
                 )?);
                 let record: crate::records::RecordDetails =
                     serde_json::from_slice(&plaintext).map_err(malformed)?;
-                record.validate(public.kind)?;
+                record.validate()?;
                 let mut fields = std::collections::BTreeMap::new();
                 for field in &scope.fields {
                     let value = record.value(*field).ok_or_else(|| {
@@ -1176,11 +1109,11 @@ impl CardCeremonies {
                     &release,
                 )?);
             }
-            CardEffect::ManualCheckout { .. } | CardEffect::SiteCheckout { .. } => {
+            CardEffect::SiteCheckout { .. } => {
                 if input.card.is_some() || input.cvc.is_some() {
                     return Err(error(
                         ProtocolErrorCode::MalformedFrame,
-                        "manual view cannot accept or release card details",
+                        "site checkout cannot accept or release card details",
                     ));
                 }
             }

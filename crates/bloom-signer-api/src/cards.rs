@@ -157,9 +157,6 @@ pub enum CardEffect {
         record_id: Token,
         record_kind: crate::RecordKind,
         label: String,
-        /// Required for a login: the only site it is ever released to.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        origin: Option<String>,
     },
     DeleteRecord {
         record_id: Token,
@@ -185,14 +182,6 @@ pub enum CardEffect {
         recipient_key: Base64UrlBytes,
         agent_description: String,
     },
-    /// Authorize the private human view only. Never release a saved card.
-    /// Without a card, the human takes over the browser for a step such as a
-    /// login or a verification code.
-    ManualCheckout {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        card_id: Option<Token>,
-        agent_description: String,
-    },
     /// Click the merchant's pay button once; the merchant charges the payment
     /// method saved in the buyer's account there. No saved card is released.
     SiteCheckout {
@@ -208,9 +197,7 @@ impl CardEffect {
             Self::FillRecord { .. } => CeremonyKind::CardCheckout,
             Self::Add { .. } => CeremonyKind::CardAdd,
             Self::Delete { .. } => CeremonyKind::CardDelete,
-            Self::Checkout { .. } | Self::ManualCheckout { .. } | Self::SiteCheckout { .. } => {
-                CeremonyKind::CardCheckout
-            }
+            Self::Checkout { .. } | Self::SiteCheckout { .. } => CeremonyKind::CardCheckout,
         }
     }
     pub fn card_id(&self) -> Option<&Token> {
@@ -218,7 +205,6 @@ impl CardEffect {
             Self::Add { card_id, .. }
             | Self::Delete { card_id }
             | Self::Checkout { card_id, .. } => Some(card_id),
-            Self::ManualCheckout { card_id, .. } => card_id.as_ref(),
             Self::SiteCheckout { .. }
             | Self::SaveRecord { .. }
             | Self::DeleteRecord { .. }
@@ -235,26 +221,11 @@ impl CardEffect {
     }
     pub fn validate(&self) -> Result<(), ProtocolError> {
         match self {
-            Self::SaveRecord {
-                record_kind,
-                label,
-                origin,
-                ..
-            } => {
-                let origin_ok = match record_kind {
-                    crate::RecordKind::Login => {
-                        origin.as_deref().is_some_and(crate::is_https_origin)
-                    }
-                    crate::RecordKind::Person | crate::RecordKind::Item => origin.is_none(),
-                };
-                if label.is_empty()
-                    || label.len() > 64
-                    || label.chars().any(char::is_control)
-                    || !origin_ok
-                {
+            Self::SaveRecord { label, .. } => {
+                if label.is_empty() || label.len() > 64 || label.chars().any(char::is_control) {
                     return Err(ProtocolError::new(
                         ProtocolErrorCode::MalformedFrame,
-                        "invalid record label or origin",
+                        "invalid record label",
                     ));
                 }
                 Ok(())
@@ -310,12 +281,6 @@ impl CardEffect {
                 }
                 Ok(())
             }
-            Self::ManualCheckout {
-                agent_description, ..
-            } if agent_description.len() > 1024 => Err(ProtocolError::new(
-                ProtocolErrorCode::MalformedFrame,
-                "manual checkout description too long",
-            )),
             _ => Ok(()),
         }
     }

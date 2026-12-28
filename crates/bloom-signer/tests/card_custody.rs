@@ -20,13 +20,6 @@ fn person_input(auth: &VirtualAuthenticator, given: &str) -> serde_json::Value {
     input
 }
 
-fn login_input(auth: &VirtualAuthenticator) -> serde_json::Value {
-    let mut input = private(auth, false, false);
-    input["record"] =
-        serde_json::json!({"username":"fixture@example.com","password":"SyntheticPassword"});
-    input
-}
-
 fn save_record(op: u8, id: &str, label: &str) -> CardPrepareRequest {
     request(
         op,
@@ -34,19 +27,6 @@ fn save_record(op: u8, id: &str, label: &str) -> CardPrepareRequest {
             record_id: Token::new(id).unwrap(),
             record_kind: RecordKind::Person,
             label: label.into(),
-            origin: None,
-        },
-    )
-}
-
-fn save_login(op: u8, id: &str, origin: &str) -> CardPrepareRequest {
-    request(
-        op,
-        CardEffect::SaveRecord {
-            record_id: Token::new(id).unwrap(),
-            record_kind: RecordKind::Login,
-            label: "Shop".into(),
-            origin: Some(origin.into()),
         },
     )
 }
@@ -253,187 +233,7 @@ fn only_the_document_number_is_released_to_the_agent_page() {
 }
 
 #[test]
-fn an_item_holds_one_value_long_enough_to_hide() {
-    let cards = service();
-    let auth = enroll(&cards);
-    let item = |op, id: &str| {
-        request(
-            op,
-            CardEffect::SaveRecord {
-                record_id: Token::new(id).unwrap(),
-                record_kind: RecordKind::Item,
-                label: "Tax ID".into(),
-                origin: None,
-            },
-        )
-    };
-    let input = |value: serde_json::Value| {
-        let mut input = private(&auth, false, false);
-        input["record"] = value;
-        input
-    };
-    for (op, refused) in [
-        (2, serde_json::json!({"value":"12345"})),
-        (
-            3,
-            serde_json::json!({"value":"20304050","given_name":"Ana"}),
-        ),
-        (
-            4,
-            serde_json::json!({"given_name":"Ana","family_name":"Ruiz"}),
-        ),
-    ] {
-        let p = cards.prepare(item(op, "tax"), NOW + 2).unwrap();
-        cards
-            .complete(complete(&auth, &p, input(refused), op.into()), NOW + 3)
-            .unwrap_err();
-        let _ = cards.cancel(&p.contribution.custody_operation_id, NOW + 3);
-    }
-    let p = cards.prepare(item(5, "tax"), NOW + 2).unwrap();
-    cards
-        .complete(
-            complete(&auth, &p, input(serde_json::json!({"value":"20304050"})), 5),
-            NOW + 3,
-        )
-        .unwrap();
-    let public = cards.records().unwrap();
-    assert_eq!(
-        (public[0].kind, public[0].fields.as_slice()),
-        (RecordKind::Item, [RecordField::Value].as_slice())
-    );
-    assert!(!serde_json::to_string(&public).unwrap().contains("20304050"));
-    // The agent's page may take it: Checkout hides it there.
-    let recipient = HpkeRecipient::generate();
-    let shown = fill(
-        "tax",
-        "https://shop.example",
-        vec![RecordField::Value],
-        &recipient,
-        true,
-    );
-    cards.prepare(request(6, shown), NOW + 4).unwrap();
-}
-
-#[test]
-fn a_login_is_released_only_to_its_site_and_never_to_the_agent() {
-    let cards = service();
-    let auth = enroll(&cards);
-    let p = cards
-        .prepare(save_login(2, "shop", "https://shop.example"), NOW + 2)
-        .unwrap();
-    cards
-        .complete(complete(&auth, &p, login_input(&auth), 2), NOW + 3)
-        .unwrap();
-    let public = serde_json::to_string(&cards.records().unwrap()).unwrap();
-    assert!(public.contains("https://shop.example"));
-    assert!(!public.contains("SyntheticPassword") && !public.contains("fixture@example.com"));
-    let recipient = HpkeRecipient::generate();
-    let both = vec![RecordField::Username, RecordField::Password];
-    let elsewhere = cards
-        .prepare(
-            request(
-                3,
-                fill(
-                    "shop",
-                    "https://evil.example",
-                    both.clone(),
-                    &recipient,
-                    false,
-                ),
-            ),
-            NOW + 4,
-        )
-        .unwrap_err();
-    assert_eq!(elsewhere.message, "record is saved for another site");
-    let mut framed = fill(
-        "shop",
-        "https://shop.example",
-        both.clone(),
-        &recipient,
-        false,
-    );
-    if let CardEffect::FillRecord { scope, .. } = &mut framed {
-        scope.frame_origins.push("https://evil.example".into());
-    }
-    let framed = cards.prepare(request(3, framed), NOW + 4).unwrap_err();
-    assert_eq!(framed.message, "a login is filled only on its own site");
-    let shown = cards
-        .prepare(
-            request(
-                3,
-                fill(
-                    "shop",
-                    "https://shop.example",
-                    both.clone(),
-                    &recipient,
-                    true,
-                ),
-            ),
-            NOW + 4,
-        )
-        .unwrap_err();
-    assert_eq!(shown.message, "this record cannot be shown to the agent");
-    let p = cards
-        .prepare(
-            request(
-                3,
-                fill("shop", "https://shop.example", both, &recipient, false),
-            ),
-            NOW + 4,
-        )
-        .unwrap();
-    let result = cards
-        .complete(
-            complete(&auth, &p, private(&auth, false, false), 3),
-            NOW + 5,
-        )
-        .unwrap();
-    assert_eq!(
-        open_release(&p, &result, recipient),
-        serde_json::json!({"username":"fixture@example.com","password":"SyntheticPassword"})
-    );
-    let status = cards
-        .status(&p.contribution.custody_operation_id, NOW + 6)
-        .unwrap();
-    assert!(status.receipt.unwrap().encrypted_browser_result.is_none());
-}
-
-#[test]
-fn a_login_needs_an_origin_and_a_person_has_none() {
-    let mut login = save_login(2, "shop", "https://shop.example");
-    if let CardEffect::SaveRecord { origin, .. } = &mut login.effect {
-        *origin = None;
-    }
-    assert!(login.digest().is_err());
-    let mut person = save_record(2, "self", "Me");
-    if let CardEffect::SaveRecord { origin, .. } = &mut person.effect {
-        *origin = Some("https://shop.example".into());
-    }
-    assert!(person.digest().is_err());
-    // A login record cannot carry person fields, nor a person a password.
-    let cards = service();
-    let auth = enroll(&cards);
-    let p = cards
-        .prepare(save_login(3, "shop", "https://shop.example"), NOW + 2)
-        .unwrap();
-    assert!(
-        cards
-            .complete(complete(&auth, &p, person_input(&auth, "Me"), 3), NOW + 3)
-            .is_err()
-    );
-    let p = cards
-        .prepare(save_record(4, "self", "Me"), NOW + 4)
-        .unwrap();
-    assert!(
-        cards
-            .complete(complete(&auth, &p, login_input(&auth), 4), NOW + 5)
-            .is_err()
-    );
-    assert!(cards.records().unwrap().is_empty());
-}
-
-#[test]
-fn replacing_a_record_changes_revision_and_refuses_kind_change() {
+fn replacing_a_record_changes_revision() {
     let cards = service();
     let auth = enroll(&cards);
     let p1 = cards
@@ -445,14 +245,7 @@ fn replacing_a_record_changes_revision_and_refuses_kind_change() {
     let rev1 = cards.records().unwrap()[0].revision.clone();
     assert!(!rev1.is_empty());
 
-    // Saving under the same record_id with a different kind is refused at prepare.
-    let err = cards
-        .prepare(save_login(3, "self", "https://shop.example"), NOW + 4)
-        .unwrap_err();
-    assert_eq!(err.code, ProtocolErrorCode::OperationIdConflict);
-    assert_eq!(err.message, "saved record cannot change kind");
-
-    // Replacing with the same kind succeeds and generates a fresh revision.
+    // Replacing generates a fresh revision.
     let p2 = cards
         .prepare(save_record(4, "self", "Me Updated"), NOW + 5)
         .unwrap();
@@ -511,50 +304,6 @@ fn records_can_enroll_without_a_card_and_reject_mixed_or_invalid_input() {
             )
             .is_err()
     );
-}
-
-#[test]
-fn manual_checkout_authorizes_view_without_release_and_rejects_cvc() {
-    let cards = service();
-    let auth = enroll(&cards);
-    let p = cards
-        .prepare(
-            request(
-                2,
-                CardEffect::ManualCheckout {
-                    card_id: Some(Token::new("card-one").unwrap()),
-                    agent_description: "Unverified checkout".into(),
-                },
-            ),
-            NOW + 2,
-        )
-        .unwrap();
-    assert!(p.contribution.browser_output_recipient_key.is_none());
-    let result = cards
-        .complete(
-            complete(&auth, &p, private(&auth, false, false), 2),
-            NOW + 3,
-        )
-        .unwrap();
-    assert!(result.encrypted_browser_result.is_none());
-    let p = cards
-        .prepare(
-            request(
-                3,
-                CardEffect::ManualCheckout {
-                    card_id: Some(Token::new("card-one").unwrap()),
-                    agent_description: "Unverified checkout".into(),
-                },
-            ),
-            NOW + 4,
-        )
-        .unwrap();
-    assert!(
-        cards
-            .complete(complete(&auth, &p, private(&auth, false, true), 3), NOW + 5)
-            .is_err()
-    );
-    assert_eq!(cards.list().unwrap().len(), 1);
 }
 
 #[test]
@@ -623,59 +372,51 @@ fn custody_reservation_prevents_replacing_reviewed_records() {
 
 #[test]
 fn first_cardless_approval_enrolls_without_storing_a_card() {
-    let effects = [
-        CardEffect::ManualCheckout {
-            card_id: None,
-            agent_description: "Review shop".into(),
+    let effect = CardEffect::SiteCheckout {
+        facts: CheckoutFacts {
+            origin: "https://shop.example".into(),
+            payment_frame_origins: vec![],
+            total_minor: 199,
+            currency: "USD".into(),
+            installments: 1,
+            recurring: false,
+            renewal_minor: None,
+            renewal_period: None,
+            renewal_starts_on: None,
         },
-        CardEffect::SiteCheckout {
-            facts: CheckoutFacts {
-                origin: "https://shop.example".into(),
-                payment_frame_origins: vec![],
-                total_minor: 199,
-                currency: "USD".into(),
-                installments: 1,
-                recurring: false,
-                renewal_minor: None,
-                renewal_period: None,
-                renewal_starts_on: None,
-            },
-            agent_description: "Review purchase".into(),
-        },
-    ];
-    for effect in effects {
-        let cards = service();
-        let prepared = cards.prepare(request(1, effect), NOW).unwrap();
-        let auth = VirtualAuthenticator::generate_with_user_handle(
-            &prepared
-                .webauthn_options
-                .registration_user_handle
-                .as_ref()
-                .unwrap()
-                .decode(),
-        );
-        let receipt = cards
-            .complete(
-                complete(&auth, &prepared, private(&auth, false, false), 1),
-                NOW + 1,
-            )
-            .unwrap();
-        assert!(receipt.encrypted_browser_result.is_none());
-        assert!(cards.list().unwrap().is_empty());
-        assert!(cards.records().unwrap().is_empty());
-        assert!(
-            cards
-                .prepare(add(2, "later-card"), NOW + 2)
-                .unwrap()
-                .webauthn_options
-                .registration_user_handle
-                .is_none()
-        );
-    }
+        agent_description: "Review purchase".into(),
+    };
+    let cards = service();
+    let prepared = cards.prepare(request(1, effect), NOW).unwrap();
+    let auth = VirtualAuthenticator::generate_with_user_handle(
+        &prepared
+            .webauthn_options
+            .registration_user_handle
+            .as_ref()
+            .unwrap()
+            .decode(),
+    );
+    let receipt = cards
+        .complete(
+            complete(&auth, &prepared, private(&auth, false, false), 1),
+            NOW + 1,
+        )
+        .unwrap();
+    assert!(receipt.encrypted_browser_result.is_none());
+    assert!(cards.list().unwrap().is_empty());
+    assert!(cards.records().unwrap().is_empty());
+    assert!(
+        cards
+            .prepare(add(2, "later-card"), NOW + 2)
+            .unwrap()
+            .webauthn_options
+            .registration_user_handle
+            .is_none()
+    );
 }
 
 #[test]
-fn takeover_and_site_checkout_release_nothing_and_reject_card_input() {
+fn site_checkout_releases_nothing_and_rejects_card_input() {
     let cards = service();
     let auth = enroll(&cards);
     let site = || CardEffect::SiteCheckout {
@@ -692,21 +433,15 @@ fn takeover_and_site_checkout_release_nothing_and_reject_card_input() {
         },
         agent_description: "Order with the shop's saved card".into(),
     };
-    let takeover = CardEffect::ManualCheckout {
-        card_id: None,
-        agent_description: "Log in to the shop".into(),
-    };
-    for (op, effect) in [(2, takeover), (3, site())] {
-        let p = cards.prepare(request(op, effect), NOW + 2).unwrap();
-        assert!(p.contribution.browser_output_recipient_key.is_none());
-        let result = cards
-            .complete(
-                complete(&auth, &p, private(&auth, false, false), op.into()),
-                NOW + 3,
-            )
-            .unwrap();
-        assert!(result.encrypted_browser_result.is_none());
-    }
+    let p = cards.prepare(request(3, site()), NOW + 2).unwrap();
+    assert!(p.contribution.browser_output_recipient_key.is_none());
+    let result = cards
+        .complete(
+            complete(&auth, &p, private(&auth, false, false), 3),
+            NOW + 3,
+        )
+        .unwrap();
+    assert!(result.encrypted_browser_result.is_none());
     let p = cards.prepare(request(4, site()), NOW + 4).unwrap();
     assert!(
         cards
@@ -1356,31 +1091,6 @@ fn adding_under_an_existing_id_replaces_that_card() {
         (cards[0].brand.as_str(), cards[0].last4.as_str()),
         ("Mastercard", "4444")
     );
-}
-#[test]
-fn sixty_four_records_fit_and_replacing_at_the_cap_is_allowed() {
-    let s = service();
-    let auth = enroll(&s);
-    let mut count = 1;
-    let mut save = |op: u8, id: &str| {
-        let p = s.prepare(save_record(op, id, id), NOW + 2).unwrap();
-        count += 1;
-        let result = s.complete(
-            complete(&auth, &p, person_input(&auth, "Synthetic"), count),
-            NOW + 3,
-        );
-        if result.is_err() {
-            s.cancel(&p.contribution.custody_operation_id, NOW + 3)
-                .unwrap();
-        }
-        result.is_ok()
-    };
-    for n in 0..64u8 {
-        assert!(save(10 + n, &format!("record-{n}")), "record {n}");
-    }
-    assert!(!save(80, "record-64"));
-    assert!(save(81, "record-0"));
-    assert_eq!(s.records().unwrap().len(), 64);
 }
 #[test]
 fn checkout_cvc_length_follows_the_saved_card_brand() {

@@ -24,10 +24,6 @@ pub enum RecordField {
     Region,
     PostalCode,
     Country,
-    Username,
-    Password,
-    /// The one value of an item.
-    Value,
 }
 
 impl RecordField {
@@ -50,22 +46,6 @@ impl RecordField {
 pub enum RecordKind {
     /// Who a person is and where they live.
     Person,
-    /// A username and password for one site.
-    Login,
-    /// One named value the person chose to keep, such as a tax ID. Checkout
-    /// hides it from the agent wherever it types it.
-    Item,
-}
-
-impl RecordKind {
-    pub fn allows(self, field: RecordField) -> bool {
-        use RecordField::*;
-        match self {
-            Self::Person => !matches!(field, Username | Password | Value),
-            Self::Login => matches!(field, Username | Password),
-            Self::Item => field == Value,
-        }
-    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -74,9 +54,6 @@ pub struct RecordPublic {
     pub record_id: Token,
     pub kind: RecordKind,
     pub label: String,
-    /// The only site a login is ever released to.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub origin: Option<String>,
     pub fields: Vec<RecordField>,
     /// Random token regenerated on every save so callers detect replacement.
     pub revision: String,
@@ -158,12 +135,5 @@ mod tests {
         let mut s = base;
         s.frame_origins.push("https://airline.example".into());
         assert!(s.validate().is_err());
-    }
-    #[test]
-    fn each_kind_allows_only_its_own_fields() {
-        assert!(RecordKind::Person.allows(RecordField::PostalCode));
-        assert!(!RecordKind::Person.allows(RecordField::Password));
-        assert!(RecordKind::Login.allows(RecordField::Password));
-        assert!(!RecordKind::Login.allows(RecordField::Email));
     }
 }

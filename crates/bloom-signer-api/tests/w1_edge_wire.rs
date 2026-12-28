@@ -542,17 +542,6 @@ fn signer_requests() -> Vec<BrokerSignerRequest> {
                 record_id: token("wife"),
                 record_kind: RecordKind::Person,
                 label: "Wife".into(),
-                origin: None,
-            },
-        }),
-        BrokerSignerRequest::CardPrepare(CardPrepareRequest {
-            surface: legacy_local_surface(),
-            operation_id: operation(93),
-            effect: CardEffect::SaveRecord {
-                record_id: token("shop-login"),
-                record_kind: RecordKind::Login,
-                label: "Shop".into(),
-                origin: Some("https://shop.example".into()),
             },
         }),
         BrokerSignerRequest::CardPrepare(CardPrepareRequest {
@@ -618,14 +607,6 @@ fn signer_requests() -> Vec<BrokerSignerRequest> {
             let mut c = custody_complete();
             c.ceremony_kind = CeremonyKind::CardCheckout;
             c
-        }),
-        BrokerSignerRequest::CardPrepare(CardPrepareRequest {
-            surface: legacy_local_surface(),
-            operation_id: operation(100),
-            effect: CardEffect::ManualCheckout {
-                card_id: Some(token("card-one")),
-                agent_description: "Manual view only".into(),
-            },
         }),
         BrokerSignerRequest::CardStatus(OperationRequest {
             operation_id: operation(98),
@@ -771,7 +752,6 @@ fn signer_responses() -> Vec<BrokerSignerResponse> {
             record_id: Token::new("wife").unwrap(),
             kind: RecordKind::Person,
             label: "Wife".into(),
-            origin: None,
             fields: vec![RecordField::GivenName, RecordField::FamilyName],
             revision: "rev-wife-1".into(),
         }]),
@@ -954,7 +934,7 @@ fn every_edge_request_and_response_variant_matches_frozen_v1_frames() {
     assert_wire_digest(
         "signer requests",
         signer_requests(),
-        "fcab484340c1365946910fe24caf857028f2c07efe730c8a7d5f83f25faf9d69",
+        "2fead05381c2c0748a7f54587e5c74fbd6554ea3c91faefa9ac7261c267df010",
     );
     assert_wire_digest(
         "signer responses",

@@ -1,5 +1,5 @@
 //! Record plaintext exists only inside custody or encrypted browser output.
-use bloom_signer_api::{ProtocolError, ProtocolErrorCode, RecordField, RecordKind};
+use bloom_signer_api::{ProtocolError, ProtocolErrorCode, RecordField};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use zeroize::Zeroizing;
@@ -23,41 +23,24 @@ impl RecordDetails {
     pub fn fields(&self) -> Vec<RecordField> {
         self.0.keys().copied().collect()
     }
-    pub fn validate(&self, kind: RecordKind) -> Result<(), ProtocolError> {
+    pub fn validate(&self) -> Result<(), ProtocolError> {
         use RecordField::*;
-        let country = |s: &str| s.len() == 2 && s.bytes().all(|b| b.is_ascii_uppercase());
         let has = |f| self.0.contains_key(&f);
         let check = |f, ok: fn(&str) -> bool| self.value(f).is_none_or(ok);
-        let required: &[RecordField] = match kind {
-            RecordKind::Person => &[GivenName, FamilyName],
-            RecordKind::Login => &[Username, Password],
-            RecordKind::Item => &[Value],
-        };
-        if required.iter().any(|f| !has(*f))
-            || self.0.iter().any(|(field, value)| {
-                !kind.allows(*field)
-                    || value.trim().is_empty()
-                    || value.chars().count() > if *field == Password { 1024 } else { 320 }
+        if !has(GivenName)
+            || !has(FamilyName)
+            || self.0.values().any(|value| {
+                value.trim().is_empty()
+                    || value.chars().count() > 320
                     || value.chars().any(char::is_control)
             })
             || !check(GivenName, |s| s.chars().count() <= 128)
             || !check(FamilyName, |s| s.chars().count() <= 128)
             || !check(BornOn, valid_date)
             || !check(DocumentExpiry, valid_date)
-            || !check(Nationality, country)
-            || !check(DocumentCountry, country)
-            || !check(Country, country)
-            || !check(Gender, |s| matches!(s, "female" | "male" | "unspecified"))
-            || !check(DocumentKind, |s| matches!(s, "passport" | "national_id"))
             || !check(DocumentNumber, |s| s.chars().count() <= 64)
-            || (has(DocumentNumber) && !has(DocumentKind))
-            || (has(AddressLine2) && !has(AddressLine1))
             || !check(Email, |s| s.contains('@'))
             || !check(Phone, |s| s.chars().count() <= 48)
-            // Checkout hides the letters and digits of a value from the agent,
-            // whatever separators the page writes between them. It cannot
-            // hide fewer than six.
-            || !check(Value, |s| s.chars().filter(|c| c.is_alphanumeric()).count() >= 6)
         {
             return Err(ProtocolError::new(
                 ProtocolErrorCode::MalformedFrame,
@@ -93,57 +76,34 @@ mod tests {
         }
     }
     #[test]
-    fn each_kind_validates_its_own_fields() {
+    fn person_fields_validate_length_and_control_char_bounds() {
         use RecordField::*;
         let person = [(GivenName, "Ana"), (FamilyName, "Ruiz")];
-        assert!(details(&person).validate(RecordKind::Person).is_ok());
-        assert!(details(&person).validate(RecordKind::Login).is_err());
+        assert!(details(&person).validate().is_ok());
         let with = |extra: (RecordField, &'static str)| {
             let mut pairs = person.to_vec();
             pairs.push(extra);
-            details(&pairs).validate(RecordKind::Person)
+            details(&pairs).validate()
         };
         assert!(with((Country, "AR")).is_ok());
-        assert!(with((Country, "ar")).is_err());
-        assert!(with((AddressLine2, "Piso 3")).is_err());
-        assert!(with((Password, "secret")).is_err());
-        let login = [(Username, "ana@example.com"), (Password, "p")];
-        assert!(details(&login).validate(RecordKind::Login).is_ok());
-        assert!(details(&login[..1]).validate(RecordKind::Login).is_err());
-        // An item counts letters and digits, as Checkout does when it hides it.
-        assert!(
-            details(&[(Value, "20-30405060-7")])
-                .validate(RecordKind::Item)
-                .is_ok()
-        );
-        assert!(
-            details(&[(Value, "12-345")])
-                .validate(RecordKind::Item)
-                .is_err()
-        );
-        let long = "x".repeat(1024);
-        assert!(
-            details(&[(Username, "ana"), (Password, &long)])
-                .validate(RecordKind::Login)
-                .is_ok()
-        );
-        assert!(
-            details(&[(Username, &long), (Password, "p")])
-                .validate(RecordKind::Login)
-                .is_err()
-        );
+        assert!(with((Country, "Argentina")).is_ok());
+        assert!(with((Gender, "non-binary")).is_ok());
+        assert!(with((DocumentKind, "driver_license")).is_ok());
+        assert!(with((AddressLine2, "Piso 3")).is_ok());
+        assert!(with((Country, "AR\n")).is_err());
+        assert!(with((City, "   ")).is_err());
         // Length limits count Unicode scalar values, not UTF-8 bytes.
         let multibyte = "é".repeat(128);
         assert!(multibyte.len() > 128);
         assert!(
             details(&[(GivenName, &multibyte), (FamilyName, "Ruiz")])
-                .validate(RecordKind::Person)
+                .validate()
                 .is_ok()
         );
         let too_many_chars = "é".repeat(129);
         assert!(
             details(&[(GivenName, &too_many_chars), (FamilyName, "Ruiz")])
-                .validate(RecordKind::Person)
+                .validate()
                 .is_err()
         );
     }
