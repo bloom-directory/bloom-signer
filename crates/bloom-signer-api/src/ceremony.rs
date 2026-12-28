@@ -295,11 +295,6 @@ impl SignerActivationReceipt {
     }
 }
 
-/// The retired legacy v1 passkey migration has no value. Released Brokers
-/// still send `"legacy_passkey_migration": null`; any other value is rejected.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub enum RetiredLegacyPasskeyMigration {}
-
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct CustodyPrepareRequest {
@@ -315,8 +310,6 @@ pub struct CustodyPrepareRequest {
     pub browser_output_recipient_key: Option<Base64UrlBytes>,
     #[serde(default)]
     pub petal_key_scope: Option<PetalKeyScope>,
-    #[serde(default)]
-    pub legacy_passkey_migration: Option<RetiredLegacyPasskeyMigration>,
     /// Selected root seed profile for wallet registration/import. `None`
     /// keeps the legacy secp behavior; `Some(Bip39MulticurveV1)` provisions a
     /// BIP-39 root. Broker selects; Signer validates against capabilities.
@@ -859,7 +852,6 @@ mod tests {
             expected_input_class: Token::new("petal-key-scope-v1").unwrap(),
             browser_output_recipient_key: None,
             petal_key_scope: Some(scope),
-            legacy_passkey_migration: None,
             wallet_seed_profile: None,
             derivation_requests: Vec::new(),
         }
@@ -876,7 +868,6 @@ mod tests {
             expected_input_class: Token::new("passkey-prf").unwrap(),
             browser_output_recipient_key: None,
             petal_key_scope: None,
-            legacy_passkey_migration: None,
             wallet_seed_profile: None,
             derivation_requests: Vec::new(),
         }
@@ -896,15 +887,6 @@ mod tests {
                 .code,
             ProtocolErrorCode::MalformedFrame
         );
-    }
-
-    #[test]
-    fn retired_legacy_migration_accepts_only_null() {
-        let mut value = serde_json::to_value(registration_prepare(None)).unwrap();
-        assert_eq!(value["legacy_passkey_migration"], serde_json::Value::Null);
-        assert!(serde_json::from_value::<CustodyPrepareRequest>(value.clone()).is_ok());
-        value["legacy_passkey_migration"] = serde_json::json!({"schema": "x"});
-        assert!(serde_json::from_value::<CustodyPrepareRequest>(value).is_err());
     }
 
     #[test]

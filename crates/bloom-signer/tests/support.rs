@@ -493,7 +493,6 @@ pub fn custody_prepare(
         expected_input_class: Token::new(input_class).unwrap(),
         browser_output_recipient_key: None,
         petal_key_scope: None,
-        legacy_passkey_migration: None,
         wallet_seed_profile: None,
         derivation_requests: Vec::new(),
     }

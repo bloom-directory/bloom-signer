@@ -122,7 +122,6 @@ fn custody_prepare() -> CustodyPrepareRequest {
         expected_input_class: token("none"),
         browser_output_recipient_key: None,
         petal_key_scope: None,
-        legacy_passkey_migration: None,
         derivation_requests: Vec::new(),
         wallet_seed_profile: None,
     }
@@ -937,7 +936,7 @@ fn every_edge_request_and_response_variant_matches_frozen_v1_frames() {
     assert_wire_digest(
         "signer requests",
         signer_requests(),
-        "576de7bfd48a4be550074497e10b1bc05005df95dfb88603c9169e1c6bc257d4",
+        "65dbcad07f859d333190d756a46b0d9c318e910a6e511371304a01dae27a6d0e",
     );
     assert_wire_digest(
         "signer responses",
