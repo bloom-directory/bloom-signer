@@ -1178,11 +1178,6 @@ fn migration_rebuilds_legacy_two_profile_check_constraint_and_preserves_rows() {
     assert_eq!(preserved, 1);
 
     let wallet = Token::new("legacy-wallet").unwrap();
-    assert_eq!(
-        registry::next_bitcoin_account_number(&connection, &wallet).unwrap(),
-        0,
-        "an existing wallet with EVM/Solana accounts still gets Bitcoin account 0 first"
-    );
     let noop = |_: &rusqlite::Transaction<'_>, _: &str, _: serde_json::Value| Ok(());
     let prepared = registry::prepare_allocation(
         &mut connection,

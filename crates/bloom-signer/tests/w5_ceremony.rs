@@ -4752,10 +4752,10 @@ fn bip39_three_family_allocation_shares_one_number_chosen_by_signer() {
 }
 
 #[test]
-fn bip39_bitcoin_only_allocation_uses_lowest_unused_bitcoin_account() {
+fn bip39_bitcoin_only_allocation_advances_shared_account_number() {
     let authenticator = VirtualAuthenticator::generate();
     let (service, engine, _registry) = bip39_service(&authenticator);
-    let wallet_id = Token::new("bip39-wallet-btc-backfill").unwrap();
+    let wallet_id = Token::new("bip39-wallet-btc-next").unwrap();
     complete_bip39_registration(
         &service,
         &authenticator,
@@ -4785,9 +4785,8 @@ fn bip39_bitcoin_only_allocation_uses_lowest_unused_bitcoin_account() {
         ],
         10_200,
     );
-    // A Bitcoin-only allocation must fill the lowest unused Bitcoin gap (1),
-    // not jump past account 2 to 3.
-    let (btc_backfill, _) = complete_account_allocate(
+    // A Bitcoin-only allocation uses standard MAX(account) + 1 allocation.
+    let (btc_next, _) = complete_account_allocate(
         &service,
         &authenticator,
         &wallet_id,
@@ -4796,10 +4795,10 @@ fn bip39_bitcoin_only_allocation_uses_lowest_unused_bitcoin_account() {
         10_300,
     );
     let descriptor = engine
-        .derived_account_descriptor(&btc_backfill.public_key_refs[0])
+        .derived_account_descriptor(&btc_next.public_key_refs[0])
         .unwrap()
         .unwrap();
-    assert_eq!(descriptor.path, "m/84'/0'/1'/0/0");
+    assert_eq!(descriptor.path, "m/84'/0'/3'/0/0");
 }
 
 #[test]

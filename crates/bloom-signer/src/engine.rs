@@ -2889,13 +2889,8 @@ impl SignerEngine {
                 });
 
                 let mut connection = self.connection.lock();
-                let mut number = if ordered.len() == 1
-                    && ordered[0].derivation_profile == DerivationProfile::Bip84BitcoinSecp256k1V1
-                {
-                    crate::derivation_registry::next_bitcoin_account_number(&connection, wallet_id)?
-                } else {
-                    crate::derivation_registry::next_account_number(&connection, wallet_id)?
-                };
+                let mut number =
+                    crate::derivation_registry::next_account_number(&connection, wallet_id)?;
                 // A BIP-32 invalid secp256k1 child (EVM or Bitcoin) at the
                 // chosen number is tombstoned and the next number is taken for
                 // all requested families.
