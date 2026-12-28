@@ -134,28 +134,7 @@ struct PrivateInput {
     #[serde(default)]
     card: Option<CardDetails>,
     #[serde(default)]
-    cvc: Option<Zeroizing<String>>,
-    #[serde(default)]
     record: Option<crate::records::RecordDetails>,
-}
-#[derive(Serialize)]
-struct Release<'a> {
-    number: &'a str,
-    expiry_month: u8,
-    expiry_year: u16,
-    name: &'a str,
-    cvc: &'a str,
-}
-impl<'a> Release<'a> {
-    fn new(card: &'a CardDetails, cvc: &'a str) -> Self {
-        Self {
-            number: &card.number,
-            expiry_month: card.expiry_month,
-            expiry_year: card.expiry_year,
-            name: &card.name,
-            cvc,
-        }
-    }
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -260,11 +239,15 @@ fn seal_release(
 }
 
 fn initialize(db: Connection) -> Result<State, ProtocolError> {
+    // 0.5.x stored saved travelers in a separate `travelers` table with the
+    // legacy `bloom-traveler-record/v1` AAD; drop it under `secure_delete=ON`
+    // so orphaned encrypted PII is not left behind on upgrade.
     db.execute_batch("PRAGMA synchronous=FULL; PRAGMA journal_mode=DELETE; PRAGMA secure_delete=ON;
       CREATE TABLE IF NOT EXISTS container (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS cards (id TEXT PRIMARY KEY, public TEXT NOT NULL, encrypted TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS records (id TEXT PRIMARY KEY, public TEXT NOT NULL, encrypted TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS operations (id TEXT PRIMARY KEY, digest TEXT NOT NULL, state TEXT NOT NULL);").map_err(storage)?;
+      CREATE TABLE IF NOT EXISTS operations (id TEXT PRIMARY KEY, digest TEXT NOT NULL, state TEXT NOT NULL);
+      DROP TABLE IF EXISTS travelers;").map_err(storage)?;
     // Completed results are kept briefly for replay after a lost response.
     let has_result: bool = db
         .query_row(
@@ -342,44 +325,15 @@ fn record_aad(
     container_id: &Digest32,
     record_id: &Token,
     kind: RecordKind,
-    origin: Option<&str>,
 ) -> Result<Vec<u8>, ProtocolError> {
-    serde_jcs::to_vec(&("bloom-record/v1", container_id, record_id, kind, origin))
-        .map_err(malformed)
+    serde_jcs::to_vec(&("bloom-record/v1", container_id, record_id, kind)).map_err(malformed)
 }
 /// Where and to whom a saved record may be released.
 fn check_fill(
     public: &RecordPublic,
     scope: &FillScope,
-    agent_visible: bool,
+    _agent_visible: bool,
 ) -> Result<(), ProtocolError> {
-    if public
-        .origin
-        .as_ref()
-        .is_some_and(|origin| *origin != scope.origin)
-    {
-        return Err(error(
-            ProtocolErrorCode::BackendInvalidRequest,
-            "record is saved for another site",
-        ));
-    }
-    // The approval page shows a login's website only, so no other frame may
-    // receive it.
-    if public.kind == RecordKind::Login && scope.frame_origins != [scope.origin.clone()] {
-        return Err(error(
-            ProtocolErrorCode::BackendInvalidRequest,
-            "a login is filled only on its own site",
-        ));
-    }
-    // Logins never appear on the agent's page. Person fields (including
-    // document metadata) may be filled after approval; Checkout hides
-    // document_number from the agent after typing it.
-    if agent_visible && public.kind == RecordKind::Login {
-        return Err(error(
-            ProtocolErrorCode::BackendInvalidRequest,
-            "this record cannot be shown to the agent",
-        ));
-    }
     if scope.fields.iter().any(|f| !public.fields.contains(f)) {
         return Err(error(
             ProtocolErrorCode::BackendInvalidRequest,
@@ -660,7 +614,6 @@ impl CardCeremonies {
                 request.effect,
                 CardEffect::Add { .. }
                     | CardEffect::SaveRecord { .. }
-                    | CardEffect::ManualCheckout { card_id: None, .. }
                     | CardEffect::SiteCheckout { .. }
             )
         {
@@ -680,31 +633,6 @@ impl CardCeremonies {
                 .map_err(storage)?,
             None => true,
         };
-        if let CardEffect::SaveRecord {
-            record_id,
-            record_kind,
-            ..
-        } = &request.effect
-        {
-            let existing_record: Option<String> = state
-                .db
-                .query_row(
-                    "SELECT public FROM records WHERE id=?1",
-                    [record_id.as_str()],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(storage)?;
-            if let Some(public) = existing_record {
-                let public: RecordPublic = serde_json::from_str(&public).map_err(malformed)?;
-                if public.kind != *record_kind {
-                    return Err(error(
-                        ProtocolErrorCode::OperationIdConflict,
-                        "saved record cannot change kind",
-                    ));
-                }
-            }
-        }
         if let CardEffect::FillRecord { record_id, .. } | CardEffect::DeleteRecord { record_id } =
             &request.effect
         {
@@ -1050,9 +978,7 @@ impl CardCeremonies {
                 "unexpected private record input",
             ));
         }
-        if pending.request.effect.record_id().is_some()
-            && (input.card.is_some() || input.cvc.is_some())
-        {
+        if pending.request.effect.record_id().is_some() && input.card.is_some() {
             return Err(error(
                 ProtocolErrorCode::MalformedFrame,
                 "record ceremony cannot accept card input",
@@ -1089,30 +1015,15 @@ impl CardCeremonies {
                 record_id,
                 record_kind: kind,
                 label,
-                origin,
             } => {
                 let record = input.record.as_ref().ok_or_else(|| {
                     error(ProtocolErrorCode::MalformedFrame, "record details required")
                 })?;
-                record.validate(*kind)?;
-                let count: u32 = tx
-                    .query_row(
-                        "SELECT COUNT(*) FROM records WHERE id<>?1",
-                        [record_id.as_str()],
-                        |r| r.get(0),
-                    )
-                    .map_err(storage)?;
-                if count >= 64 {
-                    return Err(error(
-                        ProtocolErrorCode::BackendInvalidRequest,
-                        "record limit reached",
-                    ));
-                }
+                record.validate()?;
                 let public = RecordPublic {
                     record_id: record_id.clone(),
                     kind: *kind,
                     label: label.clone(),
-                    origin: origin.clone(),
                     fields: record.fields(),
                     revision: URL_SAFE_NO_PAD.encode(random::<16>()),
                 };
@@ -1120,7 +1031,7 @@ impl CardCeremonies {
                 let encrypted = encrypt(
                     &key,
                     &plaintext,
-                    &record_aad(&container_id, record_id, *kind, origin.as_deref())?,
+                    &record_aad(&container_id, record_id, *kind)?,
                 )?;
                 tx.execute(
                     "INSERT OR REPLACE INTO records VALUES (?1,?2,?3)",
@@ -1162,16 +1073,11 @@ impl CardCeremonies {
                 let plaintext = Zeroizing::new(decrypt(
                     &key,
                     &blob,
-                    &record_aad(
-                        &container_id,
-                        record_id,
-                        public.kind,
-                        public.origin.as_deref(),
-                    )?,
+                    &record_aad(&container_id, record_id, public.kind)?,
                 )?);
                 let record: crate::records::RecordDetails =
                     serde_json::from_slice(&plaintext).map_err(malformed)?;
-                record.validate(public.kind)?;
+                record.validate()?;
                 let mut fields = std::collections::BTreeMap::new();
                 for field in &scope.fields {
                     let value = record.value(*field).ok_or_else(|| {
@@ -1191,11 +1097,11 @@ impl CardCeremonies {
                     &release,
                 )?);
             }
-            CardEffect::ManualCheckout { .. } | CardEffect::SiteCheckout { .. } => {
-                if input.card.is_some() || input.cvc.is_some() {
+            CardEffect::SiteCheckout { .. } => {
+                if input.card.is_some() {
                     return Err(error(
                         ProtocolErrorCode::MalformedFrame,
-                        "manual view cannot accept or release card details",
+                        "site checkout cannot accept or release card details",
                     ));
                 }
             }
@@ -1204,30 +1110,16 @@ impl CardCeremonies {
                     error(ProtocolErrorCode::MalformedFrame, "card details required")
                 })?;
                 card.validate(now_ms)?;
-                let cvc = if !card.cvc.is_empty() {
-                    card.cvc.as_str()
-                } else if let Some(cvc) = input.cvc.as_deref() {
-                    cvc
-                } else {
-                    ""
-                };
-                if !cvc.is_empty() && !valid_cvc(&card.number, cvc) {
+                if !card.cvc.is_empty() && !valid_cvc(&card.number, &card.cvc) {
                     return Err(error(ProtocolErrorCode::MalformedFrame, "invalid CVC"));
                 }
-                let stored = CardDetails {
-                    number: card.number.clone(),
-                    expiry_month: card.expiry_month,
-                    expiry_year: card.expiry_year,
-                    name: card.name.clone(),
-                    cvc: cvc.to_owned(),
-                };
                 let public = CardPublic {
                     card_id: card_id.clone(),
                     label: label.clone(),
-                    brand: card_brand(&stored.number).into(),
-                    last4: stored.number[stored.number.len() - 4..].into(),
+                    brand: card_brand(&card.number).into(),
+                    last4: card.number[card.number.len() - 4..].into(),
                 };
-                let plaintext = Zeroizing::new(serde_json::to_vec(&stored).map_err(malformed)?);
+                let plaintext = Zeroizing::new(serde_json::to_vec(card).map_err(malformed)?);
                 let encrypted = encrypt(&key, &plaintext, &card_aad(&container_id, card_id)?)?;
                 tx.execute(
                     "INSERT OR REPLACE INTO cards VALUES (?1,?2,?3)",
@@ -1236,7 +1128,7 @@ impl CardCeremonies {
                 .map_err(storage)?;
             }
             CardEffect::Delete { card_id } => {
-                if input.card.is_some() || input.cvc.is_some() {
+                if input.card.is_some() {
                     return Err(error(
                         ProtocolErrorCode::MalformedFrame,
                         "unexpected card deletion input",
@@ -1275,18 +1167,13 @@ impl CardCeremonies {
                     Zeroizing::new(decrypt(&key, &blob, &card_aad(&container_id, card_id)?)?);
                 let card: CardDetails = serde_json::from_slice(&plaintext).map_err(malformed)?;
                 card.validate(now_ms)?;
-                let cvc = input
-                    .cvc
-                    .as_deref()
-                    .map(String::as_str)
-                    .or_else(|| (!card.cvc.is_empty()).then_some(card.cvc.as_str()))
-                    .ok_or_else(|| error(ProtocolErrorCode::MalformedFrame, "CVC required"))?;
-                if !valid_cvc(&card.number, cvc) {
+                if card.cvc.is_empty() {
+                    return Err(error(ProtocolErrorCode::MalformedFrame, "CVC required"));
+                }
+                if !valid_cvc(&card.number, &card.cvc) {
                     return Err(error(ProtocolErrorCode::MalformedFrame, "invalid CVC"));
                 }
-                let release = Zeroizing::new(
-                    serde_json::to_vec(&Release::new(&card, cvc)).map_err(malformed)?,
-                );
+                let release = Zeroizing::new(serde_json::to_vec(&card).map_err(malformed)?);
                 output = Some(seal_release(
                     &pending.request,
                     contribution,
@@ -1384,5 +1271,33 @@ mod tests {
         ] {
             assert_eq!(super::card_brand(number), brand, "{number}");
         }
+    }
+
+    #[test]
+    fn initialize_drops_legacy_travelers_table_and_preserves_cards() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE cards (id TEXT PRIMARY KEY, public TEXT NOT NULL, encrypted TEXT NOT NULL);
+             CREATE TABLE travelers (id TEXT PRIMARY KEY, public TEXT NOT NULL, encrypted TEXT NOT NULL);
+             INSERT INTO cards VALUES ('c1', '{}', '{}');
+             INSERT INTO travelers VALUES ('t1', '{}', '{\"ct\":\"secret\"}');",
+        )
+        .unwrap();
+
+        let state = super::initialize(db).unwrap();
+        let has_travelers: bool = state
+            .db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='travelers')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(!has_travelers, "legacy travelers table must be dropped");
+        let card_count: u32 = state
+            .db
+            .query_row("SELECT COUNT(*) FROM cards WHERE id='c1'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(card_count, 1, "existing saved cards must survive upgrade");
     }
 }

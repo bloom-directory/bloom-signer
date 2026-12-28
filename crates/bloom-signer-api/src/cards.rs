@@ -43,70 +43,23 @@ pub struct CardOperationStatus {
 }
 
 /// Supplied by the authenticated checkout principal, then independently bound
-/// in Signer's contribution and WebAuthn challenges. Amounts are optional
-/// minor units: screenshot approval only requires a valid HTTPS origin.
+/// in Signer's contribution and WebAuthn challenges.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct CheckoutFacts {
     pub origin: String,
     #[serde(default)]
     pub payment_frame_origins: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub total_minor: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub currency: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub installments: Option<u16>,
-    #[serde(default)]
-    pub recurring: bool,
-    /// Optional renewal price when known, in minor units of `currency`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub renewal_minor: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub renewal_period: Option<RenewalPeriod>,
-    /// Optional first date that renewal price applies, `YYYY-MM-DD`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub renewal_starts_on: Option<String>,
-}
-
-/// How often a subscription renews.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RenewalPeriod {
-    Day,
-    Week,
-    Month,
-    Year,
 }
 
 impl CheckoutFacts {
     pub fn validate(&self) -> Result<(), ProtocolError> {
-        let valid_currency = |c: &str| c.len() == 3 && c.bytes().all(|b| b.is_ascii_uppercase());
         if !crate::is_https_origin(&self.origin)
             || self.payment_frame_origins.len() > 8
             || self
                 .payment_frame_origins
                 .iter()
                 .any(|s| !crate::is_https_origin(s))
-            || self
-                .currency
-                .as_deref()
-                .is_some_and(|c| !valid_currency(c))
-            || self
-                .installments
-                .is_some_and(|i| i == 0 || i > 60)
-            // Broker receives JSON numbers; every minor unit must survive
-            // JavaScript parsing exactly.
-            || self
-                .total_minor
-                .is_some_and(|minor| minor > 9_007_199_254_740_991)
-            || self
-                .renewal_minor
-                .is_some_and(|minor| minor == 0 || minor > 9_007_199_254_740_991)
-            || self
-                .renewal_starts_on
-                .as_ref()
-                .is_some_and(|date| !is_calendar_date(date))
         {
             return Err(ProtocolError::new(
                 ProtocolErrorCode::MalformedFrame,
@@ -151,9 +104,6 @@ pub enum CardEffect {
         record_id: Token,
         record_kind: crate::RecordKind,
         label: String,
-        /// Required for a login: the only site it is ever released to.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        origin: Option<String>,
     },
     DeleteRecord {
         record_id: Token,
@@ -179,14 +129,6 @@ pub enum CardEffect {
         recipient_key: Base64UrlBytes,
         agent_description: String,
     },
-    /// Authorize the private human view only. Never release a saved card.
-    /// Without a card, the human takes over the browser for a step such as a
-    /// login or a verification code.
-    ManualCheckout {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        card_id: Option<Token>,
-        agent_description: String,
-    },
     /// Click the merchant's pay button once; the merchant charges the payment
     /// method saved in the buyer's account there. No saved card is released.
     SiteCheckout {
@@ -202,9 +144,7 @@ impl CardEffect {
             Self::FillRecord { .. } => CeremonyKind::CardCheckout,
             Self::Add { .. } => CeremonyKind::CardAdd,
             Self::Delete { .. } => CeremonyKind::CardDelete,
-            Self::Checkout { .. } | Self::ManualCheckout { .. } | Self::SiteCheckout { .. } => {
-                CeremonyKind::CardCheckout
-            }
+            Self::Checkout { .. } | Self::SiteCheckout { .. } => CeremonyKind::CardCheckout,
         }
     }
     pub fn card_id(&self) -> Option<&Token> {
@@ -212,7 +152,6 @@ impl CardEffect {
             Self::Add { card_id, .. }
             | Self::Delete { card_id }
             | Self::Checkout { card_id, .. } => Some(card_id),
-            Self::ManualCheckout { card_id, .. } => card_id.as_ref(),
             Self::SiteCheckout { .. }
             | Self::SaveRecord { .. }
             | Self::DeleteRecord { .. }
@@ -229,26 +168,11 @@ impl CardEffect {
     }
     pub fn validate(&self) -> Result<(), ProtocolError> {
         match self {
-            Self::SaveRecord {
-                record_kind,
-                label,
-                origin,
-                ..
-            } => {
-                let origin_ok = match record_kind {
-                    crate::RecordKind::Login => {
-                        origin.as_deref().is_some_and(crate::is_https_origin)
-                    }
-                    crate::RecordKind::Person | crate::RecordKind::Item => origin.is_none(),
-                };
-                if label.is_empty()
-                    || label.len() > 64
-                    || label.chars().any(char::is_control)
-                    || !origin_ok
-                {
+            Self::SaveRecord { label, .. } => {
+                if label.is_empty() || label.len() > 64 || label.chars().any(char::is_control) {
                     return Err(ProtocolError::new(
                         ProtocolErrorCode::MalformedFrame,
-                        "invalid record label or origin",
+                        "invalid record label",
                     ));
                 }
                 Ok(())
@@ -304,12 +228,6 @@ impl CardEffect {
                 }
                 Ok(())
             }
-            Self::ManualCheckout {
-                agent_description, ..
-            } if agent_description.len() > 1024 => Err(ProtocolError::new(
-                ProtocolErrorCode::MalformedFrame,
-                "manual checkout description too long",
-            )),
             _ => Ok(()),
         }
     }
@@ -345,25 +263,6 @@ mod tests {
         CheckoutFacts {
             origin: "https://shop.example".into(),
             payment_frame_origins: vec!["https://payment.example".into()],
-            total_minor: Some(34200),
-            currency: Some("BRL".into()),
-            installments: Some(6),
-            recurring: false,
-            renewal_minor: None,
-            renewal_period: None,
-            renewal_starts_on: None,
-        }
-    }
-    fn subscription() -> CheckoutFacts {
-        CheckoutFacts {
-            total_minor: Some(100),
-            currency: Some("USD".into()),
-            installments: Some(1),
-            recurring: true,
-            renewal_minor: Some(1299),
-            renewal_period: Some(RenewalPeriod::Month),
-            renewal_starts_on: Some("2026-11-25".into()),
-            ..facts()
         }
     }
     fn request(facts: CheckoutFacts, key: u8) -> CardPrepareRequest {
@@ -381,20 +280,12 @@ mod tests {
     #[test]
     fn every_payment_term_and_recipient_changes_the_binding() {
         let original = request(facts(), 2).digest().unwrap();
-        for index in 0..7 {
+        for index in 0..3 {
             let mut f = facts();
             let mut key = 2;
             match index {
                 0 => f.origin = "https://other.example".into(),
                 1 => f.payment_frame_origins = vec!["https://other.example".into()],
-                2 => f.total_minor = Some(34201),
-                3 => f.currency = Some("USD".into()),
-                4 => f.installments = Some(7),
-                5 => {
-                    f.recurring = true;
-                    f.renewal_minor = f.total_minor;
-                    f.renewal_period = Some(RenewalPeriod::Month);
-                }
                 _ => key = 3,
             }
             assert!(request(f, key).digest().unwrap() != original);
@@ -405,51 +296,12 @@ mod tests {
         let minimal = CheckoutFacts {
             origin: "https://shop.example".into(),
             payment_frame_origins: vec![],
-            total_minor: None,
-            currency: None,
-            installments: None,
-            recurring: false,
-            renewal_minor: None,
-            renewal_period: None,
-            renewal_starts_on: None,
         };
         assert!(minimal.validate().is_ok());
     }
 
     #[test]
-    fn approved_amounts_survive_browser_json_parsing() {
-        for amount in [9_007_199_254_740_991, 9_007_199_254_740_992, u64::MAX] {
-            let mut facts = subscription();
-            facts.total_minor = Some(amount);
-            assert_eq!(facts.validate().is_ok(), amount == 9_007_199_254_740_991);
-            facts.total_minor = Some(100);
-            facts.renewal_minor = Some(amount);
-            assert_eq!(facts.validate().is_ok(), amount == 9_007_199_254_740_991);
-        }
-    }
-
-    #[test]
-    fn invalid_renewal_dates_and_origins_are_rejected() {
-        for date in [
-            "2026-11-5",
-            "26-11-05",
-            "2026/11/05",
-            "2026-13-01",
-            "2026-02-30",
-            "2026-00-10",
-            "2026-11-00",
-            "2026-11-05 ",
-            "two thousand",
-        ] {
-            let mut f = subscription();
-            f.renewal_starts_on = Some(date.into());
-            assert!(f.validate().is_err(), "{date}");
-        }
-        for date in ["2026-02-29", "2024-02-29", "2026-12-31", "2026-11-25"] {
-            let mut f = subscription();
-            f.renewal_starts_on = Some(date.into());
-            assert_eq!(f.validate().is_ok(), date != "2026-02-29", "{date}");
-        }
+    fn invalid_origins_are_rejected() {
         for origin in [
             "http://shop.example",
             "https://shop.example/path",
@@ -461,11 +313,5 @@ mod tests {
             f.origin = origin.into();
             assert!(f.validate().is_err());
         }
-        let mut f = facts();
-        f.installments = Some(0);
-        assert!(f.validate().is_err());
-        let mut f = facts();
-        f.currency = Some("usd".into());
-        assert!(f.validate().is_err());
     }
 }
