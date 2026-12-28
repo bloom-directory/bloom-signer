@@ -1521,6 +1521,19 @@ fn log_rpc_completion<T>(
             outcome = "ok",
             "Signer domain dispatch completed"
         ),
+        Err(error) if read_only && error.code == ProtocolErrorCode::ApprovalNotFound => {
+            tracing::debug!(
+                event = "signer.dispatch_completed",
+                method = context.method.as_str(),
+                operation_id = context.operation_id.as_str(),
+                peer_service_id = context.caller_service_id.as_str(),
+                peer_key_id = context.caller_application_key_id.as_str(),
+                duration_ms,
+                outcome = "error",
+                error_code = error.code.as_str(),
+                "Signer domain dispatch rejected"
+            )
+        }
         Err(error) => tracing::warn!(
             event = "signer.dispatch_completed",
             method = context.method.as_str(),
@@ -3080,6 +3093,73 @@ mod tests {
         assert_eq!(event["fields"]["operation_id"], "aa".repeat(32));
         assert_eq!(event["spans"][0]["service_id"], "bloom-signer", "{output}");
         assert!(!output.contains(marker_secret));
+    }
+
+    #[test]
+    fn read_only_approval_not_found_logs_at_debug_not_warn() {
+        let capture = bloom_service_observability::CapturedWriter::default();
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(capture.clone())
+            .finish();
+        let read_context = AuthenticatedRequestContext {
+            method: Token::new("policy.read").unwrap(),
+            operation_id: OperationId::new("bb".repeat(32)).unwrap(),
+            caller_service_id: Token::new("bloom-broker").unwrap(),
+            caller_boot_epoch: BootEpoch::new("00112233445566778899aabbccddeeff").unwrap(),
+            caller_application_key_id: Token::new("broker-key-1").unwrap(),
+            sent_at_ms: 10,
+            deadline_ms: 20,
+        };
+        let write_context = AuthenticatedRequestContext {
+            method: Token::new("signer.sign").unwrap(),
+            ..read_context.clone()
+        };
+        tracing::subscriber::with_default(subscriber, || {
+            log_rpc_completion::<()>(
+                &read_context,
+                is_read_only_method(&read_context.method),
+                std::time::Instant::now(),
+                &Err(ProtocolError::new(
+                    ProtocolErrorCode::ApprovalNotFound,
+                    "wallet not found",
+                )),
+            );
+            log_rpc_completion::<()>(
+                &read_context,
+                is_read_only_method(&read_context.method),
+                std::time::Instant::now(),
+                &Err(ProtocolError::new(
+                    ProtocolErrorCode::ServiceUnavailable,
+                    "backend down",
+                )),
+            );
+            log_rpc_completion::<()>(
+                &write_context,
+                is_read_only_method(&write_context.method),
+                std::time::Instant::now(),
+                &Err(ProtocolError::new(
+                    ProtocolErrorCode::ApprovalNotFound,
+                    "approval not found",
+                )),
+            );
+        });
+        let output = capture.text();
+        let events: Vec<serde_json::Value> = output
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(events.len(), 3, "{output}");
+        assert_eq!(events[0]["level"], "DEBUG");
+        assert_eq!(events[0]["fields"]["method"], "policy.read");
+        assert_eq!(events[0]["fields"]["error_code"], "APPROVAL_NOT_FOUND");
+        assert_eq!(events[1]["level"], "WARN");
+        assert_eq!(events[1]["fields"]["method"], "policy.read");
+        assert_eq!(events[1]["fields"]["error_code"], "SERVICE_UNAVAILABLE");
+        assert_eq!(events[2]["level"], "WARN");
+        assert_eq!(events[2]["fields"]["method"], "signer.sign");
+        assert_eq!(events[2]["fields"]["error_code"], "APPROVAL_NOT_FOUND");
     }
 
     #[test]
