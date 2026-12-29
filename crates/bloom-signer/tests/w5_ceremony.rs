@@ -9,21 +9,15 @@ use bloom_signer::{
     clock::{ClockCondition, ClockDecision},
     engine::{BackendEnrollmentBackup, SignerAuditKeys, SignerEngine},
     hpke::{CUSTODY_OUTPUT_INFO, HpkeRecipient, LOCAL_PRF_INFO},
-    legacy_passkey::{LEGACY_PASSKEY_INPUT_CLASS, LegacyMigrationStore, stage_legacy_wallet},
     registry::{BackendRegistry, CompiledBackend},
 };
 use bloom_signer_api::*;
 use bloom_signer_backend_api::{BackendInput, BackendSignRequest, SecretBytes};
 use bloom_signer_backend_local::LocalSignerBackend;
-use chacha20poly1305::{
-    ChaCha20Poly1305, Key, Nonce,
-    aead::{Aead as _, KeyInit as _, Payload},
-};
 use ed25519_dalek::{Signer as _, SigningKey};
 use k256::pkcs8::EncodePublicKey as _;
-use k256::{SecretKey as Secp256k1Secret, elliptic_curve::sec1::ToSec1Point as _};
 use sha2::Digest as _;
-use std::{collections::BTreeMap, os::unix::fs::MetadataExt as _, sync::Arc};
+use std::{collections::BTreeMap, sync::Arc};
 use support::{VirtualAuthenticator, seal_hpke};
 
 #[test]
@@ -1229,7 +1223,6 @@ fn register_wallet(
         expected_input_class: Token::new("passkey-prf").unwrap(),
         browser_output_recipient_key: None,
         petal_key_scope: None,
-        legacy_passkey_migration: None,
         wallet_seed_profile: Some(WalletSeedProfile::Bip39MulticurveV1),
         derivation_requests: Vec::new(),
     };
@@ -1311,7 +1304,6 @@ fn complete_new_wallet(
                 expected_input_class: expected_input_class.clone(),
                 browser_output_recipient_key: None,
                 petal_key_scope: None,
-                legacy_passkey_migration: None,
                 derivation_requests: Vec::new(),
                 wallet_seed_profile,
             },
@@ -1404,7 +1396,6 @@ fn complete_generic(
             expected_input_class: Token::new("generic-custody-v1").unwrap(),
             browser_output_recipient_key: None,
             petal_key_scope: None,
-            legacy_passkey_migration: None,
             derivation_requests: Vec::new(),
             wallet_seed_profile: None,
         },
@@ -1485,7 +1476,6 @@ fn complete_credential_change(
                 expected_input_class: Token::new("credential-change-prfs").unwrap(),
                 browser_output_recipient_key: None,
                 petal_key_scope: None,
-                legacy_passkey_migration: None,
                 derivation_requests: Vec::new(),
                 wallet_seed_profile: None,
             },
@@ -1577,7 +1567,6 @@ fn complete_petal_key_derivation(
             expected_input_class: Token::new("petal-subkey-v1").unwrap(),
             browser_output_recipient_key: None,
             petal_key_scope: Some(scope.clone()),
-            legacy_passkey_migration: None,
             wallet_seed_profile: None,
             derivation_requests: Vec::new(),
         },
@@ -1654,7 +1643,6 @@ fn complete_policy_update(
             expected_input_class: Token::new("policy_update_credential_prf").unwrap(),
             browser_output_recipient_key: None,
             petal_key_scope: None,
-            legacy_passkey_migration: None,
             derivation_requests: Vec::new(),
             wallet_seed_profile: None,
         },
@@ -1785,7 +1773,6 @@ fn petal_subkeys_are_signer_owned_scoped_restart_safe_and_never_cross_principals
                     expected_input_class: Token::new("petal-subkey-v1").unwrap(),
                     browser_output_recipient_key: None,
                     petal_key_scope: Some(cross_wallet),
-                    legacy_passkey_migration: None,
                     wallet_seed_profile: None,
                     derivation_requests: Vec::new(),
                 },
@@ -2719,7 +2706,6 @@ fn custody_registration_restart_and_passkey_add_are_atomic_and_kind_bound() {
         expected_input_class: Token::new("passkey-prf").unwrap(),
         browser_output_recipient_key: None,
         petal_key_scope: None,
-        legacy_passkey_migration: None,
         derivation_requests: Vec::new(),
         wallet_seed_profile: Some(WalletSeedProfile::Bip39MulticurveV1),
     };
@@ -2785,7 +2771,6 @@ fn custody_registration_restart_and_passkey_add_are_atomic_and_kind_bound() {
         expected_input_class: Token::new("passkey-prf").unwrap(),
         browser_output_recipient_key: None,
         petal_key_scope: None,
-        legacy_passkey_migration: None,
         derivation_requests: Vec::new(),
         wallet_seed_profile: Some(WalletSeedProfile::Bip39MulticurveV1),
     };
@@ -2920,7 +2905,6 @@ fn custody_registration_restart_and_passkey_add_are_atomic_and_kind_bound() {
                 expected_input_class: Token::new("policy-document").unwrap(),
                 browser_output_recipient_key: None,
                 petal_key_scope: None,
-                legacy_passkey_migration: None,
                 derivation_requests: Vec::new(),
                 wallet_seed_profile: None,
             },
@@ -2943,7 +2927,6 @@ fn custody_registration_restart_and_passkey_add_are_atomic_and_kind_bound() {
                 expected_input_class: Token::new("credential-change-prfs").unwrap(),
                 browser_output_recipient_key: None,
                 petal_key_scope: None,
-                legacy_passkey_migration: None,
                 derivation_requests: Vec::new(),
                 wallet_seed_profile: None,
             },
@@ -3009,7 +2992,6 @@ fn custody_registration_restart_and_passkey_add_are_atomic_and_kind_bound() {
                 expected_input_class: Token::new("policy-document").unwrap(),
                 browser_output_recipient_key: None,
                 petal_key_scope: None,
-                legacy_passkey_migration: None,
                 derivation_requests: Vec::new(),
                 wallet_seed_profile: None,
             },
@@ -3048,7 +3030,6 @@ fn registration_requires_and_reserves_the_requested_wallet_id() {
                 expected_input_class: Token::new("passkey-prf").unwrap(),
                 browser_output_recipient_key: None,
                 petal_key_scope: None,
-                legacy_passkey_migration: None,
                 derivation_requests: Vec::new(),
                 wallet_seed_profile: Some(WalletSeedProfile::Bip39MulticurveV1),
             },
@@ -3069,7 +3050,6 @@ fn registration_requires_and_reserves_the_requested_wallet_id() {
                 expected_input_class: Token::new("passkey-prf").unwrap(),
                 browser_output_recipient_key: None,
                 petal_key_scope: None,
-                legacy_passkey_migration: None,
                 derivation_requests: Vec::new(),
                 wallet_seed_profile: Some(WalletSeedProfile::Bip39MulticurveV1),
             },
@@ -3077,162 +3057,6 @@ fn registration_requires_and_reserves_the_requested_wallet_id() {
         )
         .unwrap_err();
     assert_eq!(duplicate.code, ProtocolErrorCode::OperationIdConflict);
-}
-
-#[test]
-fn legacy_passkey_import_converts_existing_credential_into_current_custody() {
-    let temporary = tempfile::tempdir().unwrap();
-    let wallet_name = "legacy-wallet";
-    let hash = blake3::hash(wallet_name.as_bytes());
-    let mut user_handle = [0_u8; 16];
-    user_handle.copy_from_slice(&hash.as_bytes()[..16]);
-    user_handle[6] = (user_handle[6] & 0x0f) | 0x50;
-    user_handle[8] = (user_handle[8] & 0x3f) | 0x80;
-    let authenticator = VirtualAuthenticator::generate_with_user_handle(&user_handle);
-    let (service, _, _, _) = service(&authenticator);
-
-    let source = temporary.path().join(wallet_name);
-    std::fs::create_dir(&source).unwrap();
-    let metadata = std::fs::metadata(&source).unwrap();
-    let private = [11_u8; 32];
-    let secret = Secp256k1Secret::from_slice(&private).unwrap();
-    let public = secret.public_key().to_sec1_point(false);
-    let address_hash = sha3::Keccak256::digest(&public.as_bytes()[1..]);
-    let address = format!("0x{}", hex::encode(&address_hash[12..]));
-    let prf = authenticator.deterministic_prf();
-    let nonce = [12_u8; 12];
-    let wrap = blake3::derive_key("bloom passkey wrap key", &prf);
-    let key: &Key = wrap.as_slice().try_into().unwrap();
-    let nonce_ref: &Nonce = nonce.as_slice().try_into().unwrap();
-    let ciphertext = ChaCha20Poly1305::new(key)
-        .encrypt(
-            nonce_ref,
-            Payload {
-                msg: &private,
-                aad: b"bloom-keystore-passkey",
-            },
-        )
-        .unwrap();
-    std::fs::write(source.join("kind"), "passkey").unwrap();
-    std::fs::write(source.join("address"), &address).unwrap();
-    std::fs::write(source.join("pubkey"), hex::encode(public.as_bytes())).unwrap();
-    std::fs::write(
-        source.join("prf.salt"),
-        hex::encode(authenticator.credential(0).prf_salt.decode()),
-    )
-    .unwrap();
-    std::fs::write(
-        source.join("encrypted.key"),
-        serde_json::to_vec(&serde_json::json!({
-            "v": 1,
-            "nonce_hex": hex::encode(nonce),
-            "ciphertext_hex": hex::encode(ciphertext)
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-    std::fs::write(
-        source.join("passkey.json"),
-        serde_json::to_vec(&authenticator.legacy_passkey_json(0)).unwrap(),
-    )
-    .unwrap();
-
-    let migration_root = temporary.path().join("migration-store");
-    let receipt = stage_legacy_wallet(
-        &source,
-        &migration_root,
-        metadata.uid(),
-        metadata.uid(),
-        metadata.gid(),
-    )
-    .unwrap();
-    let store = Arc::new(LegacyMigrationStore::open(&migration_root, metadata.uid()).unwrap());
-    let service = service.with_legacy_migrations(store.clone());
-    let request = CustodyPrepareRequest {
-        surface: bloom_signer_api::legacy_local_surface(),
-        ceremony_kind: CeremonyKind::WalletImport,
-        custody_operation_id: receipt.operation_id.clone(),
-        wallet_id: None,
-        key_ref: None,
-        exact_terms_digest: receipt.exact_terms_digest.clone(),
-        expected_input_class: Token::new(LEGACY_PASSKEY_INPUT_CLASS).unwrap(),
-        browser_output_recipient_key: None,
-        petal_key_scope: None,
-        legacy_passkey_migration: Some(receipt.public_terms().unwrap()),
-        wallet_seed_profile: None,
-        derivation_requests: Vec::new(),
-    };
-    let initially_prepared = service.prepare_custody(request, 40_000).unwrap();
-    let output_recipient = HpkeRecipient::generate();
-    let prepared = service
-        .bind_custody_output_recipient(
-            &receipt.operation_id,
-            output_recipient.public_key().clone(),
-            40_000,
-        )
-        .unwrap();
-    assert_eq!(
-        initially_prepared.contribution.ceremony_id,
-        prepared.contribution.ceremony_id
-    );
-    assert_eq!(
-        prepared.contribution.wallet_id.as_ref().unwrap().as_str(),
-        wallet_name
-    );
-    assert_eq!(prepared.challenges.len(), 1);
-    assert_eq!(prepared.verification_credentials.len(), 1);
-    assert!(prepared.webauthn_options.registration_user_handle.is_none());
-    let assertion = authenticator.assertion(&prepared.challenges[0].canonical_bytes().unwrap(), 1);
-    let plaintext = serde_jcs::to_vec(&serde_json::json!({
-        "credential_prf": Base64UrlBytes::from_bytes(&prf)
-    }))
-    .unwrap();
-    let aad = CustodyHpkeAad {
-        surface: bloom_signer_api::legacy_local_surface(),
-        ceremony_id: prepared.contribution.ceremony_id.clone(),
-        ceremony_kind: CeremonyKind::WalletImport,
-        custody_operation_id: receipt.operation_id.clone(),
-        signer_nonce: prepared.contribution.signer_nonce.clone(),
-        signer_contribution_digest: prepared.contribution.digest().unwrap(),
-        wallet_id: prepared.contribution.wallet_id.clone(),
-        key_ref: None,
-        credential_id: Some(assertion.credential_id.clone()),
-        expected_input_class: Token::new(LEGACY_PASSKEY_INPUT_CLASS).unwrap(),
-    }
-    .canonical_bytes()
-    .unwrap();
-    let encrypted_input = seal_hpke(
-        &prepared.contribution.hpke_recipient_key,
-        b"bloom-custody-input/v1",
-        &aad,
-        &plaintext,
-    )
-    .unwrap();
-    let result = service
-        .complete_custody(
-            CustodyCompleteRequest {
-                ceremony_kind: CeremonyKind::WalletImport,
-                custody_operation_id: receipt.operation_id.clone(),
-                ceremony_id: prepared.contribution.ceremony_id,
-                proof: WebAuthnCeremonyProof::Assertion { assertion },
-                encrypted_input: Some(encrypted_input),
-                public_binding_digest: receipt.exact_terms_digest,
-            },
-            40_001,
-        )
-        .unwrap();
-    assert_eq!(result.public_status, CeremonyState::Succeeded);
-    assert_eq!(result.wallet_id.as_ref().unwrap().as_str(), wallet_name);
-    assert_eq!(result.public_key_refs.len(), 1);
-    assert_eq!(result.credential_summaries.len(), 1);
-    assert!(result.encrypted_browser_result.is_some());
-    assert!(store.load(&receipt.operation_id).is_err());
-    match service.status(&receipt.operation_id).unwrap() {
-        bloom_signer::ceremony::SignerCeremonyStatus::CompletedCustody(stored) => {
-            assert_eq!(*stored, result)
-        }
-        _ => panic!("legacy migration result was not durable"),
-    }
 }
 
 #[test]
@@ -3304,7 +3128,6 @@ fn registration_returns_signed_public_projection_and_enables_one_time_recovery()
                 expected_input_class: Token::new("recovery-factor-v1").unwrap(),
                 browser_output_recipient_key: None,
                 petal_key_scope: None,
-                legacy_passkey_migration: None,
                 derivation_requests: Vec::new(),
                 wallet_seed_profile: None,
             },
@@ -3332,7 +3155,6 @@ fn registration_returns_signed_public_projection_and_enables_one_time_recovery()
                 expected_input_class: Token::new("recovery-factor-v1").unwrap(),
                 browser_output_recipient_key: None,
                 petal_key_scope: None,
-                legacy_passkey_migration: None,
                 derivation_requests: Vec::new(),
                 wallet_seed_profile: None,
             },
@@ -3489,7 +3311,6 @@ fn registration_returns_signed_public_projection_and_enables_one_time_recovery()
                 expected_input_class: Token::new("passkey-prf").unwrap(),
                 browser_output_recipient_key: None,
                 petal_key_scope: None,
-                legacy_passkey_migration: None,
                 derivation_requests: Vec::new(),
                 wallet_seed_profile: None,
             },
@@ -3510,7 +3331,6 @@ fn registration_returns_signed_public_projection_and_enables_one_time_recovery()
                     expected_input_class: Token::new("recovery-factor-v1").unwrap(),
                     browser_output_recipient_key: None,
                     petal_key_scope: None,
-                    legacy_passkey_migration: None,
                     derivation_requests: Vec::new(),
                     wallet_seed_profile: None,
                 },
@@ -3568,13 +3388,15 @@ fn raw_private_key_import_creates_a_new_wallet_and_first_passkey() {
     let authenticator = VirtualAuthenticator::generate();
     let (service, _, _, registry) = service(&authenticator);
     let raw_private_key = [0x42; 32];
-    let (result, _) = complete_new_wallet(
+    let recipient = HpkeRecipient::generate();
+    let import_operation = operation("aa");
+    let (result, contribution) = complete_new_wallet(
         &service,
         &authenticator,
         CeremonyKind::WalletImport,
-        operation("aa"),
+        import_operation.clone(),
         Some(&raw_private_key),
-        None,
+        Some(&recipient),
         7_000,
     );
     let wallet_id = result.wallet_id.unwrap();
@@ -3607,6 +3429,35 @@ fn raw_private_key_import_creates_a_new_wallet_and_first_passkey() {
             .unwrap()
             .credential_id,
         authenticator.credential(0).credential_id
+    );
+    let output_aad = CustodyOutputHpkeAad {
+        surface: bloom_signer_api::legacy_local_surface(),
+        ceremony_id: contribution.ceremony_id.clone(),
+        ceremony_kind: CeremonyKind::WalletImport,
+        custody_operation_id: import_operation,
+        signer_contribution_digest: contribution.digest().unwrap(),
+        public_binding_digest: digest("d1"),
+    }
+    .canonical_bytes()
+    .unwrap();
+    let recovery_plaintext = recipient
+        .open(
+            result.encrypted_browser_result.as_ref().unwrap(),
+            CUSTODY_OUTPUT_INFO,
+            &output_aad,
+        )
+        .unwrap();
+    let recovery: serde_json::Value =
+        serde_json::from_slice(recovery_plaintext.expose_to_backend()).unwrap();
+    assert!(
+        recovery["recovery_id"]
+            .as_str()
+            .is_some_and(|value| !value.is_empty())
+    );
+    assert!(
+        recovery["recovery_secret"]
+            .as_str()
+            .is_some_and(|value| !value.is_empty())
     );
 }
 
@@ -3727,7 +3578,6 @@ fn credential_replace_remove_and_backend_enrollment_do_not_spend_approval_capaci
                 expected_input_class: Token::new("credential-remove-v1").unwrap(),
                 browser_output_recipient_key: None,
                 petal_key_scope: None,
-                legacy_passkey_migration: None,
                 derivation_requests: Vec::new(),
                 wallet_seed_profile: None,
             },
@@ -4077,7 +3927,6 @@ fn petal_key_ceremony_stages_without_a_previously_activated_backend() {
                 expected_input_class: Token::new("petal-subkey-v1").unwrap(),
                 browser_output_recipient_key: None,
                 petal_key_scope: Some(scope.clone()),
-                legacy_passkey_migration: None,
                 wallet_seed_profile: None,
                 derivation_requests: Vec::new(),
             },
@@ -4242,7 +4091,6 @@ fn bip39_registration_prepare(
                 expected_input_class: Token::new("passkey-prf").unwrap(),
                 browser_output_recipient_key: None,
                 petal_key_scope: None,
-                legacy_passkey_migration: None,
                 wallet_seed_profile: Some(WalletSeedProfile::Bip39MulticurveV1),
                 derivation_requests: Vec::new(),
             },
@@ -4330,7 +4178,6 @@ fn complete_bip39_mnemonic_import(
                 expected_input_class: Token::new("bip39-mnemonic").unwrap(),
                 browser_output_recipient_key: None,
                 petal_key_scope: None,
-                legacy_passkey_migration: None,
                 wallet_seed_profile: Some(WalletSeedProfile::Bip39MulticurveV1),
                 derivation_requests: Vec::new(),
             },
@@ -4405,7 +4252,6 @@ fn attempt_bip39_mnemonic_import(
                 expected_input_class: Token::new("bip39-mnemonic").unwrap(),
                 browser_output_recipient_key: None,
                 petal_key_scope: None,
-                legacy_passkey_migration: None,
                 wallet_seed_profile: Some(WalletSeedProfile::Bip39MulticurveV1),
                 derivation_requests: Vec::new(),
             },
@@ -4483,7 +4329,6 @@ fn complete_account_allocate(
                 expected_input_class: Token::new("generic-custody-v1").unwrap(),
                 browser_output_recipient_key: None,
                 petal_key_scope: None,
-                legacy_passkey_migration: None,
                 wallet_seed_profile: None,
                 derivation_requests: vec![request],
             },
@@ -4556,7 +4401,6 @@ fn account_allocate_prepare(
             expected_input_class: Token::new("generic-custody-v1").unwrap(),
             browser_output_recipient_key: None,
             petal_key_scope: None,
-            legacy_passkey_migration: None,
             wallet_seed_profile: None,
             derivation_requests: many,
         },
@@ -5105,7 +4949,6 @@ fn complete_account_retire(
                 expected_input_class: Token::new("generic-custody-v1").unwrap(),
                 browser_output_recipient_key: None,
                 petal_key_scope: None,
-                legacy_passkey_migration: None,
                 wallet_seed_profile: None,
                 derivation_requests: Vec::new(),
             },
@@ -5434,7 +5277,6 @@ fn bip39_mnemonic_export_seals_words_and_frozen_import_reproduces_vectors() {
                 expected_input_class: Token::new("generic-custody-v1").unwrap(),
                 browser_output_recipient_key: None,
                 petal_key_scope: None,
-                legacy_passkey_migration: None,
                 wallet_seed_profile: None,
                 derivation_requests: Vec::new(),
             },
@@ -5516,7 +5358,6 @@ fn bip39_import_accepts_12_to_24_words_and_records_the_entropy_bits() {
                 expected_input_class: Token::new("bip39-mnemonic").unwrap(),
                 browser_output_recipient_key: None,
                 petal_key_scope: None,
-                legacy_passkey_migration: None,
                 wallet_seed_profile: Some(WalletSeedProfile::Bip39MulticurveV1),
                 derivation_requests: Vec::new(),
             },
@@ -5796,7 +5637,6 @@ fn prepared_wallet_registration(
         expected_input_class: Token::new("passkey-prf").unwrap(),
         browser_output_recipient_key: None,
         petal_key_scope: None,
-        legacy_passkey_migration: None,
         derivation_requests: Vec::new(),
         wallet_seed_profile: Some(WalletSeedProfile::Bip39MulticurveV1),
     };
@@ -6489,7 +6329,6 @@ fn recovered_then_deleted_wallet_name_can_be_registered_or_imported_again() {
                     expected_input_class: Token::new("recovery-factor-v1").unwrap(),
                     browser_output_recipient_key: None,
                     petal_key_scope: None,
-                    legacy_passkey_migration: None,
                     derivation_requests: Vec::new(),
                     wallet_seed_profile: None,
                 },

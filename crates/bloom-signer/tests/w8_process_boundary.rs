@@ -290,7 +290,6 @@ fn bip39_register(
                 expected_input_class: Token::new("passkey-prf").unwrap(),
                 browser_output_recipient_key: None,
                 petal_key_scope: None,
-                legacy_passkey_migration: None,
                 wallet_seed_profile: Some(WalletSeedProfile::Bip39MulticurveV1),
                 derivation_requests: Vec::new(),
             },
@@ -362,7 +361,6 @@ fn bip39_retire(
                 expected_input_class: Token::new("generic-custody-v1").unwrap(),
                 browser_output_recipient_key: None,
                 petal_key_scope: None,
-                legacy_passkey_migration: None,
                 wallet_seed_profile: None,
                 derivation_requests: Vec::new(),
             },
@@ -898,7 +896,6 @@ fn bip39_allocate_pair(
                 expected_input_class: Token::new("generic-custody-v1").unwrap(),
                 browser_output_recipient_key: None,
                 petal_key_scope: None,
-                legacy_passkey_migration: None,
                 wallet_seed_profile: None,
                 derivation_requests: vec![
                     DerivedAccountRequest {

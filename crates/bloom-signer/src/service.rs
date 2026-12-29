@@ -1437,7 +1437,6 @@ mod tests {
                     expected_input_class: Token::new("passkey-prf").unwrap(),
                     browser_output_recipient_key: None,
                     petal_key_scope: None,
-                    legacy_passkey_migration: None,
                     wallet_seed_profile: Some(
                         bloom_signer_api::WalletSeedProfile::Bip39MulticurveV1,
                     ),

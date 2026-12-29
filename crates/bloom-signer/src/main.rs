@@ -24,7 +24,6 @@ use bloom_signer::{
     ceremony::SignerCeremonyService,
     clock::SignerClock,
     engine::{AuditDegradation, SignerAuditKeys, SignerEngine},
-    legacy_passkey::LegacyMigrationStore,
     registry::BackendRegistry,
     registry::CompiledBackend,
     service::SignerRpcService,
@@ -214,6 +213,26 @@ fn arm_trusted_fatal(
 ) -> tracing::Span {
     *slot = Some(TrustedFatalGuard::new(service_span.clone()));
     service_span
+}
+
+fn cleanup_legacy_passkey_migrations_dir(db_dir: &Path) {
+    let dir = db_dir.join("legacy-passkey-migrations");
+    match fs::remove_dir_all(&dir) {
+        Ok(()) => {
+            tracing::info!(
+                path = %dir.display(),
+                "Removed obsolete legacy-passkey-migrations directory"
+            );
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => {
+            tracing::warn!(
+                path = %dir.display(),
+                error = %error,
+                "Failed to remove obsolete legacy-passkey-migrations directory"
+            );
+        }
+    }
 }
 
 /// Stop before accepting operations because no login session appeared by
@@ -901,42 +920,22 @@ async fn run(trusted_fatal: &mut Option<TrustedFatalGuard>) -> Result<(), FatalC
         )
         .at_stage("open_signer_engine")?,
     );
-    let migration_root = config
-        .database_path
-        .parent()
-        .ok_or_else(|| {
-            FatalCause::invariant(
-                "locate_legacy_migrations",
-                "Signer database path has no parent directory",
-            )
-        })?
-        .join("legacy-passkey-migrations");
-    let migration_store = Arc::new(
-        LegacyMigrationStore::create_for_current_process(migration_root, signer_effective_uid)
-            .at_stage("open_legacy_migration_store")?,
-    );
     let mut ceremony = SignerCeremonyService::new_with_ceremony_port(
         engine.clone(),
         Token::new(config.ceremony_key_id.clone()).at_stage("parse_ceremony_key_id")?,
         ceremony_signing_key,
         ceremony_port,
     )
-    .at_stage("open_ceremony_service")?
-    .with_legacy_migrations(migration_store);
-    ceremony
-        .cards_storage(
-            config
-                .database_path
-                .parent()
-                .ok_or_else(|| {
-                    FatalCause::invariant(
-                        "locate_card_storage",
-                        "Signer database path has no parent directory",
-                    )
-                })?
-                .join("cards.sqlite3")
-                .as_path(),
+    .at_stage("open_ceremony_service")?;
+    let db_dir = config.database_path.parent().ok_or_else(|| {
+        FatalCause::invariant(
+            "locate_card_storage",
+            "Signer database path has no parent directory",
         )
+    })?;
+    cleanup_legacy_passkey_migrations_dir(db_dir);
+    ceremony
+        .cards_storage(db_dir.join("cards.sqlite3").as_path())
         .at_stage("open_card_storage")?;
     if let Some(ttl_ms) = config.ceremony_ttl_ms {
         ceremony = ceremony
@@ -3988,5 +3987,21 @@ mod tests {
             cause.detail.as_deref(),
             Some("Signer shutdown channel closed")
         );
+    }
+
+    #[test]
+    fn cleanup_legacy_passkey_migrations_dir_removes_existing_and_ignores_missing() {
+        let temporary = tempfile::tempdir().unwrap();
+        let db_dir = temporary.path();
+
+        cleanup_legacy_passkey_migrations_dir(db_dir);
+
+        let legacy_dir = db_dir.join("legacy-passkey-migrations");
+        fs::create_dir_all(legacy_dir.join("nested")).unwrap();
+        fs::write(legacy_dir.join("nested/state.json"), b"{}").unwrap();
+        assert!(legacy_dir.exists());
+
+        cleanup_legacy_passkey_migrations_dir(db_dir);
+        assert!(!legacy_dir.exists());
     }
 }
