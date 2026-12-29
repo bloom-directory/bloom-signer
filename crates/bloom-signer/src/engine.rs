@@ -2855,8 +2855,7 @@ impl SignerEngine {
     /// Allocate every requested family under one account number in one
     /// custody ceremony. Signer chooses the number: one more than every path
     /// EVM, Solana, or Bitcoin has ever used, so all requested children share
-    /// it and none lands on a tombstoned path (except a Bitcoin-only backfill,
-    /// which takes the lowest unused Bitcoin account). Every family gets one
+    /// it and none lands on a tombstoned path. Every family gets one
     /// registry row keyed by [`family_operation_id`], so the ceremony commit
     /// can mark exactly the rows produced by its apply outcome as
     /// authority-committed.
