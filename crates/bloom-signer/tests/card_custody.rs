@@ -25,29 +25,16 @@ fn save_record(op: u8, id: &str, label: &str) -> CardPrepareRequest {
         op,
         CardEffect::SaveRecord {
             record_id: Token::new(id).unwrap(),
-            record_kind: RecordKind::Person,
             label: label.into(),
         },
     )
 }
 
-fn fill(
-    id: &str,
-    origin: &str,
-    fields: Vec<RecordField>,
-    recipient: &HpkeRecipient,
-    agent_visible: bool,
-) -> CardEffect {
+fn fill(id: &str, fields: Vec<RecordField>, recipient: &HpkeRecipient) -> CardEffect {
     CardEffect::FillRecord {
         record_id: Token::new(id).unwrap(),
-        scope: FillScope {
-            origin: origin.into(),
-            frame_origins: vec![origin.into()],
-            document_binding: Digest32::from_bytes([33; 32]),
-            fields,
-        },
+        fields,
         recipient_key: recipient.public_key().clone(),
-        agent_visible,
         agent_description: "Shipping form".into(),
     }
 }
@@ -128,11 +115,11 @@ fn records_are_independent_encrypted_records_with_private_scoped_output() {
         RecordField::PostalCode,
         RecordField::Country,
     ];
-    let effect = fill("wife", "https://shop.example", fields, &recipient, true);
+    let effect = fill("wife", fields, &recipient);
     let p = cards.prepare(request(4, effect.clone()), NOW + 4).unwrap();
     let mut changed = effect;
-    if let CardEffect::FillRecord { scope, .. } = &mut changed {
-        scope.origin = "https://other.example".into();
+    if let CardEffect::FillRecord { fields, .. } = &mut changed {
+        fields.pop();
     }
     assert!(cards.prepare(request(4, changed), NOW + 4).is_err());
     let completed = complete(&auth, &p, private(&auth, false, false), 4);
@@ -170,68 +157,6 @@ fn records_are_independent_encrypted_records_with_private_scoped_output() {
         .unwrap();
     assert_eq!(reopened.records().unwrap()[0].record_id.as_str(), "self");
     assert_eq!(reopened.list().unwrap().len(), 1);
-}
-
-#[test]
-fn approved_person_document_fields_are_released_to_the_agent_page() {
-    let cards = service();
-    let auth = enroll(&cards);
-    let p = cards
-        .prepare(save_record(2, "self", "Me"), NOW + 2)
-        .unwrap();
-    cards
-        .complete(complete(&auth, &p, person_input(&auth, "Me"), 2), NOW + 3)
-        .unwrap();
-    let recipient = HpkeRecipient::generate();
-    let passport = vec![RecordField::GivenName, RecordField::DocumentExpiry];
-    let agent_fill = cards
-        .prepare(
-            request(
-                3,
-                fill(
-                    "self",
-                    "https://airline.example",
-                    passport.clone(),
-                    &recipient,
-                    true,
-                ),
-            ),
-            NOW + 4,
-        )
-        .unwrap();
-    cards
-        .cancel(&agent_fill.contribution.custody_operation_id, NOW + 4)
-        .unwrap();
-    // The private view may also fill them.
-    let private_fill = cards
-        .prepare(
-            request(
-                4,
-                fill(
-                    "self",
-                    "https://airline.example",
-                    passport,
-                    &recipient,
-                    false,
-                ),
-            ),
-            NOW + 4,
-        )
-        .unwrap();
-    cards
-        .cancel(&private_fill.contribution.custody_operation_id, NOW + 4)
-        .unwrap();
-    // Checkout hides a document number, so the agent's page may take it.
-    let number = vec![RecordField::GivenName, RecordField::DocumentNumber];
-    cards
-        .prepare(
-            request(
-                5,
-                fill("self", "https://shop.example", number, &recipient, true),
-            ),
-            NOW + 4,
-        )
-        .unwrap();
 }
 
 #[test]
@@ -333,16 +258,7 @@ fn custody_reservation_prevents_replacing_reviewed_records() {
         .unwrap();
     let recipient = HpkeRecipient::generate();
     for (op, effect) in [
-        (
-            4,
-            fill(
-                "wife",
-                "https://airline.example",
-                vec![RecordField::GivenName],
-                &recipient,
-                true,
-            ),
-        ),
+        (4, fill("wife", vec![RecordField::GivenName], &recipient)),
         (
             5,
             CardEffect::DeleteRecord {

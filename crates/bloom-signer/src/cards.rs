@@ -321,20 +321,11 @@ fn wrap_key(
 fn card_aad(container_id: &Digest32, card_id: &Token) -> Result<Vec<u8>, ProtocolError> {
     serde_jcs::to_vec(&("bloom-card-record/v1", container_id, card_id)).map_err(malformed)
 }
-fn record_aad(
-    container_id: &Digest32,
-    record_id: &Token,
-    kind: RecordKind,
-) -> Result<Vec<u8>, ProtocolError> {
-    serde_jcs::to_vec(&("bloom-record/v1", container_id, record_id, kind)).map_err(malformed)
+fn record_aad(container_id: &Digest32, record_id: &Token) -> Result<Vec<u8>, ProtocolError> {
+    serde_jcs::to_vec(&("bloom-record/v1", container_id, record_id)).map_err(malformed)
 }
-/// Where and to whom a saved record may be released.
-fn check_fill(
-    public: &RecordPublic,
-    scope: &FillScope,
-    _agent_visible: bool,
-) -> Result<(), ProtocolError> {
-    if scope.fields.iter().any(|f| !public.fields.contains(f)) {
+fn check_fill(public: &RecordPublic, fields: &[RecordField]) -> Result<(), ProtocolError> {
+    if fields.iter().any(|f| !public.fields.contains(f)) {
         return Err(error(
             ProtocolErrorCode::BackendInvalidRequest,
             "requested record field is missing",
@@ -647,13 +638,8 @@ impl CardCeremonies {
                 .map_err(storage)?
                 .ok_or_else(|| error(ProtocolErrorCode::ApprovalNotFound, "record not found"))?;
             let public: RecordPublic = serde_json::from_str(&public).map_err(malformed)?;
-            if let CardEffect::FillRecord {
-                scope,
-                agent_visible,
-                ..
-            } = &request.effect
-            {
-                check_fill(&public, scope, *agent_visible)?;
+            if let CardEffect::FillRecord { fields, .. } = &request.effect {
+                check_fill(&public, fields)?;
             }
         }
         // Adding under an existing ID replaces that card; nothing else may
@@ -1011,28 +997,19 @@ impl CardCeremonies {
         let mut output = None;
         let tx = state.db.transaction().map_err(storage)?;
         match &pending.request.effect {
-            CardEffect::SaveRecord {
-                record_id,
-                record_kind: kind,
-                label,
-            } => {
+            CardEffect::SaveRecord { record_id, label } => {
                 let record = input.record.as_ref().ok_or_else(|| {
                     error(ProtocolErrorCode::MalformedFrame, "record details required")
                 })?;
                 record.validate()?;
                 let public = RecordPublic {
                     record_id: record_id.clone(),
-                    kind: *kind,
                     label: label.clone(),
                     fields: record.fields(),
                     revision: URL_SAFE_NO_PAD.encode(random::<16>()),
                 };
                 let plaintext = Zeroizing::new(serde_json::to_vec(record).map_err(malformed)?);
-                let encrypted = encrypt(
-                    &key,
-                    &plaintext,
-                    &record_aad(&container_id, record_id, *kind)?,
-                )?;
+                let encrypted = encrypt(&key, &plaintext, &record_aad(&container_id, record_id)?)?;
                 tx.execute(
                     "INSERT OR REPLACE INTO records VALUES (?1,?2,?3)",
                     params![record_id.as_str(), json(&public)?, json(&encrypted)?],
@@ -1053,33 +1030,32 @@ impl CardCeremonies {
             }
             CardEffect::FillRecord {
                 record_id,
-                scope,
+                fields: requested_fields,
                 recipient_key,
                 ..
             } => {
-                let (public, raw): (String, String) = tx
+                let raw: String = tx
                     .query_row(
-                        "SELECT public, encrypted FROM records WHERE id=?1",
+                        "SELECT encrypted FROM records WHERE id=?1",
                         [record_id.as_str()],
-                        |r| Ok((r.get(0)?, r.get(1)?)),
+                        |r| r.get(0),
                     )
                     .optional()
                     .map_err(storage)?
                     .ok_or_else(|| {
                         error(ProtocolErrorCode::ApprovalNotFound, "record not found")
                     })?;
-                let public: RecordPublic = serde_json::from_str(&public).map_err(malformed)?;
                 let blob: EncryptedBlob = serde_json::from_str(&raw).map_err(malformed)?;
                 let plaintext = Zeroizing::new(decrypt(
                     &key,
                     &blob,
-                    &record_aad(&container_id, record_id, public.kind)?,
+                    &record_aad(&container_id, record_id)?,
                 )?);
                 let record: crate::records::RecordDetails =
                     serde_json::from_slice(&plaintext).map_err(malformed)?;
                 record.validate()?;
                 let mut fields = std::collections::BTreeMap::new();
-                for field in &scope.fields {
+                for field in requested_fields {
                     let value = record.value(*field).ok_or_else(|| {
                         error(
                             ProtocolErrorCode::BackendInvalidRequest,

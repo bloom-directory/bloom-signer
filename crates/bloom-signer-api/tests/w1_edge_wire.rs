@@ -540,7 +540,6 @@ fn signer_requests() -> Vec<BrokerSignerRequest> {
             operation_id: operation(90),
             effect: CardEffect::SaveRecord {
                 record_id: token("wife"),
-                record_kind: RecordKind::Person,
                 label: "Wife".into(),
             },
         }),
@@ -556,14 +555,8 @@ fn signer_requests() -> Vec<BrokerSignerRequest> {
             operation_id: operation(92),
             effect: CardEffect::FillRecord {
                 record_id: token("wife"),
-                scope: FillScope {
-                    origin: "https://airline.example".into(),
-                    frame_origins: vec!["https://airline.example".into()],
-                    document_binding: digest(90),
-                    fields: vec![RecordField::GivenName, RecordField::FamilyName],
-                },
+                fields: vec![RecordField::GivenName, RecordField::FamilyName],
                 recipient_key: Base64UrlBytes::from_bytes(&[8; 32]),
-                agent_visible: true,
                 agent_description: "Shipping form".into(),
             },
         }),
@@ -743,7 +736,6 @@ fn signer_responses() -> Vec<BrokerSignerResponse> {
         BrokerSignerResponse::SystemHello(hello()),
         BrokerSignerResponse::RecordList(vec![RecordPublic {
             record_id: Token::new("wife").unwrap(),
-            kind: RecordKind::Person,
             label: "Wife".into(),
             fields: vec![RecordField::GivenName, RecordField::FamilyName],
             revision: "rev-wife-1".into(),
@@ -927,12 +919,12 @@ fn every_edge_request_and_response_variant_matches_frozen_v1_frames() {
     assert_wire_digest(
         "signer requests",
         signer_requests(),
-        "6dcdbabc8d663c732e19069489d40d4f46486427b6c3f0bbcdd49ad48c347c2d",
+        "fcc17f67302b2e1a6179ad88f50a84785d6abc96dab34a798f76885d86c89264",
     );
     assert_wire_digest(
         "signer responses",
         signer_responses(),
-        "ec02b681faa09abb296352acc6b7143f070f981c80c111aee4a4448028cb7cc6",
+        "15eb47d3e3b9aecaf39be5efec153caeb481bd6e8040c0421d05b8803d74f2de",
     );
     assert_wire_digest(
         "control requests",
