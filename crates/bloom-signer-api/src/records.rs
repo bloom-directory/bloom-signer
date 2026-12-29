@@ -1,5 +1,5 @@
 //! Agent-visible handles for saved records and exact private release terms.
-use crate::{Digest32, ProtocolError, ProtocolErrorCode, Token};
+use crate::Token;
 use serde::{Deserialize, Serialize};
 
 /// What a saved value means. A fill needs the meaning to find its form field,
@@ -27,9 +27,7 @@ pub enum RecordField {
 }
 
 impl RecordField {
-    /// Identity-document fields. Only the document number may be typed on a
-    /// page the agent reads, where Checkout hides it; the rest are released
-    /// only into the private view.
+    /// Identity-document fields.
     pub fn is_document(self) -> bool {
         matches!(
             self,
@@ -41,32 +39,14 @@ impl RecordField {
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RecordKind {
-    /// Who a person is and where they live.
-    Person,
-}
-
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RecordPublic {
     pub record_id: Token,
-    pub kind: RecordKind,
     pub label: String,
     pub fields: Vec<RecordField>,
     /// Random token regenerated on every save so callers detect replacement.
     pub revision: String,
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct FillScope {
-    pub origin: String,
-    pub frame_origins: Vec<String>,
-    /// Fresh private-browser document/mapping binding, not an agent URL.
-    pub document_binding: Digest32,
-    pub fields: Vec<RecordField>,
 }
 
 /// An `https` origin exactly as the browser serializes it: no path, query,
@@ -80,60 +60,4 @@ pub fn is_https_origin(value: &str) -> bool {
                 && u.password().is_none()
                 && u.origin().ascii_serialization() == value
         })
-}
-
-impl FillScope {
-    pub fn validate(&self) -> Result<(), ProtocolError> {
-        let fields: std::collections::BTreeSet<_> = self.fields.iter().collect();
-        let frames: std::collections::BTreeSet<_> = self.frame_origins.iter().collect();
-        if !is_https_origin(&self.origin)
-            || self.frame_origins.is_empty()
-            || self.frame_origins.len() > 8
-            || frames.len() != self.frame_origins.len()
-            || self.frame_origins.iter().any(|s| !is_https_origin(s))
-            || self.fields.is_empty()
-            || self.fields.len() > 17
-            || fields.len() != self.fields.len()
-        {
-            return Err(ProtocolError::new(
-                ProtocolErrorCode::MalformedFrame,
-                "invalid record fill scope",
-            ));
-        }
-        Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn scope_rejects_duplicate_fields_and_non_origin_urls() {
-        let base = FillScope {
-            origin: "https://airline.example".into(),
-            frame_origins: vec!["https://airline.example".into()],
-            document_binding: Digest32::from_bytes([1; 32]),
-            fields: vec![RecordField::GivenName],
-        };
-        assert!(base.validate().is_ok());
-        for origin in [
-            "http://airline.example",
-            "https://airline.example/path",
-            "https://user@airline.example",
-            "https://airline.example?token=private",
-        ] {
-            let mut s = base.clone();
-            s.origin = origin.into();
-            assert!(s.validate().is_err());
-        }
-        let mut s = base.clone();
-        s.fields.push(RecordField::GivenName);
-        assert!(s.validate().is_err());
-        let mut s = base.clone();
-        s.frame_origins.clear();
-        assert!(s.validate().is_err());
-        let mut s = base;
-        s.frame_origins.push("https://airline.example".into());
-        assert!(s.validate().is_err());
-    }
 }

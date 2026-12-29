@@ -155,7 +155,6 @@ pub fn is_calendar_date(value: &str) -> bool {
 pub enum CardEffect {
     SaveRecord {
         record_id: Token,
-        record_kind: crate::RecordKind,
         label: String,
     },
     DeleteRecord {
@@ -163,10 +162,8 @@ pub enum CardEffect {
     },
     FillRecord {
         record_id: Token,
-        scope: crate::FillScope,
+        fields: Vec<crate::RecordField>,
         recipient_key: Base64UrlBytes,
-        /// The agent may read the filled values on the page afterwards.
-        agent_visible: bool,
         agent_description: String,
     },
     Add {
@@ -231,13 +228,18 @@ impl CardEffect {
                 Ok(())
             }
             Self::FillRecord {
-                scope,
+                fields,
                 recipient_key,
                 agent_description,
                 ..
             } => {
-                scope.validate()?;
-                if recipient_key.decode().len() != 32 || agent_description.len() > 1024 {
+                let unique: std::collections::BTreeSet<_> = fields.iter().collect();
+                if fields.is_empty()
+                    || fields.len() > 17
+                    || unique.len() != fields.len()
+                    || recipient_key.decode().len() != 32
+                    || agent_description.len() > 1024
+                {
                     return Err(ProtocolError::new(
                         ProtocolErrorCode::MalformedFrame,
                         "invalid record fill binding",
