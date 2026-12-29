@@ -928,21 +928,21 @@ where
 
 #[test]
 fn every_edge_request_and_response_variant_matches_frozen_v1_frames() {
-    // The v1.6 signer frame sets include exact surface status and the four
+    // The v1.8 signer frame sets include exact surface status and the four
     // cross-surface operations. These digests freeze every authority variant
-    // together with the strict v1.6 protocol range. Pair start includes the
+    // together with the strict v1.8 protocol range. Pair start includes the
     // original ceremony deadline, prepared terms name the destination's existing
     // passkeys, and `cross_surface.already_registered` ends a pairing without
     // enrollment; the pre-release callers must be repinned together.
     assert_wire_digest(
         "signer requests",
         signer_requests(),
-        "576de7bfd48a4be550074497e10b1bc05005df95dfb88603c9169e1c6bc257d4",
+        "e3948c5f70a2c285e744b8af2d04a8ae135d8a477d802ebe7aabef25e7f8aa8f",
     );
     assert_wire_digest(
         "signer responses",
         signer_responses(),
-        "2e962bfe2eb6ae52298c6faf24ff3f1f9f08dd38fb5be7ddd3b08c1dcafc583c",
+        "b5f51a34dd08bd5bdcb0919b7e1bcb1aae9e80e32e05019a7346bd326fa183c8",
     );
     assert_wire_digest(
         "control requests",
