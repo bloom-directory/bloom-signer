@@ -215,6 +215,26 @@ fn arm_trusted_fatal(
     service_span
 }
 
+fn cleanup_legacy_passkey_migrations_dir(db_dir: &Path) {
+    let dir = db_dir.join("legacy-passkey-migrations");
+    match fs::remove_dir_all(&dir) {
+        Ok(()) => {
+            tracing::info!(
+                path = %dir.display(),
+                "Removed obsolete legacy-passkey-migrations directory"
+            );
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => {
+            tracing::warn!(
+                path = %dir.display(),
+                error = %error,
+                "Failed to remove obsolete legacy-passkey-migrations directory"
+            );
+        }
+    }
+}
+
 /// Stop before accepting operations because no login session appeared by
 /// the startup deadline. This is a clean exit: returning `Ok` lets
 /// `finish_run` disarm the guard, so no fatal event is logged.
@@ -907,20 +927,15 @@ async fn run(trusted_fatal: &mut Option<TrustedFatalGuard>) -> Result<(), FatalC
         ceremony_port,
     )
     .at_stage("open_ceremony_service")?;
-    ceremony
-        .cards_storage(
-            config
-                .database_path
-                .parent()
-                .ok_or_else(|| {
-                    FatalCause::invariant(
-                        "locate_card_storage",
-                        "Signer database path has no parent directory",
-                    )
-                })?
-                .join("cards.sqlite3")
-                .as_path(),
+    let db_dir = config.database_path.parent().ok_or_else(|| {
+        FatalCause::invariant(
+            "locate_card_storage",
+            "Signer database path has no parent directory",
         )
+    })?;
+    cleanup_legacy_passkey_migrations_dir(db_dir);
+    ceremony
+        .cards_storage(db_dir.join("cards.sqlite3").as_path())
         .at_stage("open_card_storage")?;
     if let Some(ttl_ms) = config.ceremony_ttl_ms {
         ceremony = ceremony
@@ -3972,5 +3987,21 @@ mod tests {
             cause.detail.as_deref(),
             Some("Signer shutdown channel closed")
         );
+    }
+
+    #[test]
+    fn cleanup_legacy_passkey_migrations_dir_removes_existing_and_ignores_missing() {
+        let temporary = tempfile::tempdir().unwrap();
+        let db_dir = temporary.path();
+
+        cleanup_legacy_passkey_migrations_dir(db_dir);
+
+        let legacy_dir = db_dir.join("legacy-passkey-migrations");
+        fs::create_dir_all(legacy_dir.join("nested")).unwrap();
+        fs::write(legacy_dir.join("nested/state.json"), b"{}").unwrap();
+        assert!(legacy_dir.exists());
+
+        cleanup_legacy_passkey_migrations_dir(db_dir);
+        assert!(!legacy_dir.exists());
     }
 }
