@@ -78,22 +78,12 @@ pub enum RenewalPeriod {
 
 impl CheckoutFacts {
     pub fn validate(&self) -> Result<(), ProtocolError> {
-        fn valid_origin(value: &str) -> bool {
-            url::Url::parse(value).is_ok_and(|u| {
-                u.scheme() == "https"
-                    && u.host_str().is_some()
-                    && u.username().is_empty()
-                    && u.password().is_none()
-                    && u.origin().ascii_serialization() == value
-            })
-        }
-        if self.origin.len() > 256
-            || !valid_origin(&self.origin)
+        if !crate::is_https_origin(&self.origin)
             || self.payment_frame_origins.len() > 8
             || self
                 .payment_frame_origins
                 .iter()
-                .any(|s| s.len() > 256 || !valid_origin(s))
+                .any(|s| !crate::is_https_origin(s))
             || self.currency.len() != 3
             || !self.currency.bytes().all(|b| b.is_ascii_uppercase())
             || self.installments == 0
@@ -163,17 +153,18 @@ pub fn is_calendar_date(value: &str) -> bool {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CardEffect {
-    SaveTraveler {
-        traveler_id: Token,
+    SaveRecord {
+        record_id: Token,
         label: String,
     },
-    DeleteTraveler {
-        traveler_id: Token,
+    DeleteRecord {
+        record_id: Token,
     },
-    FillTraveler {
-        traveler_id: Token,
-        scope: crate::TravelerFillScope,
+    FillRecord {
+        record_id: Token,
+        fields: Vec<crate::RecordField>,
         recipient_key: Base64UrlBytes,
+        agent_description: String,
     },
     Add {
         card_id: Token,
@@ -188,14 +179,6 @@ pub enum CardEffect {
         recipient_key: Base64UrlBytes,
         agent_description: String,
     },
-    /// Authorize the private human view only. Never release a saved card.
-    /// Without a card, the human takes over the browser for a step such as a
-    /// login or a verification code.
-    ManualCheckout {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        card_id: Option<Token>,
-        agent_description: String,
-    },
     /// Click the merchant's pay button once; the merchant charges the payment
     /// method saved in the buyer's account there. No saved card is released.
     SiteCheckout {
@@ -206,14 +189,12 @@ pub enum CardEffect {
 impl CardEffect {
     pub fn ceremony_kind(&self) -> CeremonyKind {
         match self {
-            Self::SaveTraveler { .. } => CeremonyKind::CardAdd,
-            Self::DeleteTraveler { .. } => CeremonyKind::CardDelete,
-            Self::FillTraveler { .. } => CeremonyKind::CardCheckout,
+            Self::SaveRecord { .. } => CeremonyKind::CardAdd,
+            Self::DeleteRecord { .. } => CeremonyKind::CardDelete,
+            Self::FillRecord { .. } => CeremonyKind::CardCheckout,
             Self::Add { .. } => CeremonyKind::CardAdd,
             Self::Delete { .. } => CeremonyKind::CardDelete,
-            Self::Checkout { .. } | Self::ManualCheckout { .. } | Self::SiteCheckout { .. } => {
-                CeremonyKind::CardCheckout
-            }
+            Self::Checkout { .. } | Self::SiteCheckout { .. } => CeremonyKind::CardCheckout,
         }
     }
     pub fn card_id(&self) -> Option<&Token> {
@@ -221,33 +202,47 @@ impl CardEffect {
             Self::Add { card_id, .. }
             | Self::Delete { card_id }
             | Self::Checkout { card_id, .. } => Some(card_id),
-            Self::ManualCheckout { card_id, .. } => card_id.as_ref(),
             Self::SiteCheckout { .. }
-            | Self::SaveTraveler { .. }
-            | Self::DeleteTraveler { .. }
-            | Self::FillTraveler { .. } => None,
+            | Self::SaveRecord { .. }
+            | Self::DeleteRecord { .. }
+            | Self::FillRecord { .. } => None,
+        }
+    }
+    pub fn record_id(&self) -> Option<&Token> {
+        match self {
+            Self::SaveRecord { record_id, .. }
+            | Self::DeleteRecord { record_id }
+            | Self::FillRecord { record_id, .. } => Some(record_id),
+            _ => None,
         }
     }
     pub fn validate(&self) -> Result<(), ProtocolError> {
         match self {
-            Self::SaveTraveler { label, .. }
-                if label.is_empty() || label.len() > 64 || label.chars().any(char::is_control) =>
-            {
-                Err(ProtocolError::new(
-                    ProtocolErrorCode::MalformedFrame,
-                    "invalid traveler label",
-                ))
-            }
-            Self::FillTraveler {
-                scope,
-                recipient_key,
-                ..
-            } => {
-                scope.validate()?;
-                if recipient_key.decode().len() != 32 {
+            Self::SaveRecord { label, .. } => {
+                if label.is_empty() || label.len() > 64 || label.chars().any(char::is_control) {
                     return Err(ProtocolError::new(
                         ProtocolErrorCode::MalformedFrame,
-                        "invalid traveler recipient",
+                        "invalid record label",
+                    ));
+                }
+                Ok(())
+            }
+            Self::FillRecord {
+                fields,
+                recipient_key,
+                agent_description,
+                ..
+            } => {
+                let unique: std::collections::BTreeSet<_> = fields.iter().collect();
+                if fields.is_empty()
+                    || fields.len() > 17
+                    || unique.len() != fields.len()
+                    || recipient_key.decode().len() != 32
+                    || agent_description.len() > 1024
+                {
+                    return Err(ProtocolError::new(
+                        ProtocolErrorCode::MalformedFrame,
+                        "invalid record fill binding",
                     ));
                 }
                 Ok(())
@@ -288,12 +283,6 @@ impl CardEffect {
                 }
                 Ok(())
             }
-            Self::ManualCheckout {
-                agent_description, ..
-            } if agent_description.len() > 1024 => Err(ProtocolError::new(
-                ProtocolErrorCode::MalformedFrame,
-                "manual checkout description too long",
-            )),
             _ => Ok(()),
         }
     }

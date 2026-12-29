@@ -314,8 +314,8 @@ pub struct CeremonyPublicStatus {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "method", content = "body", deny_unknown_fields)]
 pub enum BrokerSignerRequest {
-    #[serde(rename = "traveler.list")]
-    TravelerList(Empty),
+    #[serde(rename = "record.list")]
+    RecordList(Empty),
     #[serde(rename = "card.list")]
     CardList(Empty),
     #[serde(rename = "card.prepare")]
@@ -423,8 +423,8 @@ pub enum BrokerSignerRequest {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "method", content = "body", deny_unknown_fields)]
 pub enum BrokerSignerResponse {
-    #[serde(rename = "traveler.list")]
-    TravelerList(Vec<crate::TravelerPublic>),
+    #[serde(rename = "record.list")]
+    RecordList(Vec<crate::RecordPublic>),
     #[serde(rename = "card.list")]
     CardList(Vec<crate::CardPublic>),
     #[serde(rename = "card.prepare")]
