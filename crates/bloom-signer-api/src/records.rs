@@ -26,19 +26,6 @@ pub enum RecordField {
     Country,
 }
 
-impl RecordField {
-    /// Identity-document fields.
-    pub fn is_document(self) -> bool {
-        matches!(
-            self,
-            Self::DocumentKind
-                | Self::DocumentNumber
-                | Self::DocumentCountry
-                | Self::DocumentExpiry
-        )
-    }
-}
-
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RecordPublic {

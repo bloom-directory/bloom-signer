@@ -584,13 +584,6 @@ fn signer_requests() -> Vec<BrokerSignerRequest> {
                 facts: CheckoutFacts {
                     origin: "https://merchant.example".into(),
                     payment_frame_origins: vec!["https://payments.example".into()],
-                    total_minor: 199,
-                    currency: "USD".into(),
-                    installments: 1,
-                    recurring: false,
-                    renewal_minor: None,
-                    renewal_period: None,
-                    renewal_starts_on: None,
                 },
                 recipient_key: Base64UrlBytes::from_bytes(&[99; 32]),
                 agent_description: "Digital item".into(),
@@ -926,7 +919,7 @@ fn every_edge_request_and_response_variant_matches_frozen_v1_frames() {
     assert_wire_digest(
         "signer requests",
         signer_requests(),
-        "15ab373a7a586a34293d320e4060711aa3e075d6cc8e210266a116fea912b045",
+        "fcc17f67302b2e1a6179ad88f50a84785d6abc96dab34a798f76885d86c89264",
     );
     assert_wire_digest(
         "signer responses",

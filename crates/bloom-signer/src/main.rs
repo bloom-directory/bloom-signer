@@ -149,10 +149,14 @@ impl Drop for SignerConfig {
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
     let cli = Cli::parse();
-    if let Some(Command::Admin(command)) = cli.command {
-        if let Err(error) = admin::run_cli(command).await {
-            eprintln!("Bloom Signer administration failed: {error}");
-            std::process::exit(1);
+    if let Some(command) = cli.command {
+        match command {
+            Command::Admin(command) => {
+                if let Err(error) = admin::run_cli(command).await {
+                    eprintln!("Bloom Signer administration failed: {error}");
+                    std::process::exit(1);
+                }
+            }
         }
         return;
     }

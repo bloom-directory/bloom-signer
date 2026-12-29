@@ -203,7 +203,7 @@ fn records_can_enroll_without_a_card_and_reject_mixed_or_invalid_input() {
         .prepare(save_record(2, "wife", "Wife"), NOW + 2)
         .unwrap();
     let mut input = person_input(&auth, "Replacement");
-    input["cvc"] = serde_json::json!("123");
+    input["card"] = serde_json::json!({"number":"4242424242424242","expiry_month":12,"expiry_year":2034,"name":"Synthetic Test","cvc":"123"});
     assert!(
         cards
             .complete(complete(&auth, &p, input, 2), NOW + 3)
@@ -294,13 +294,6 @@ fn first_cardless_approval_enrolls_without_storing_a_card() {
         facts: CheckoutFacts {
             origin: "https://shop.example".into(),
             payment_frame_origins: vec![],
-            total_minor: 199,
-            currency: "USD".into(),
-            installments: 1,
-            recurring: false,
-            renewal_minor: None,
-            renewal_period: None,
-            renewal_starts_on: None,
         },
         agent_description: "Review purchase".into(),
     };
@@ -341,13 +334,6 @@ fn site_checkout_releases_nothing_and_rejects_card_input() {
         facts: CheckoutFacts {
             origin: "https://shop.example".into(),
             payment_frame_origins: vec![],
-            total_minor: 4990,
-            currency: "CHF".into(),
-            installments: 1,
-            recurring: false,
-            renewal_minor: None,
-            renewal_period: None,
-            renewal_starts_on: None,
         },
         agent_description: "Order with the shop's saved card".into(),
     };
@@ -363,7 +349,7 @@ fn site_checkout_releases_nothing_and_rejects_card_input() {
     let p = cards.prepare(request(4, site()), NOW + 4).unwrap();
     assert!(
         cards
-            .complete(complete(&auth, &p, private(&auth, false, true), 4), NOW + 5)
+            .complete(complete(&auth, &p, private(&auth, true, false), 4), NOW + 5)
             .is_err()
     );
     let mut framed = site();
@@ -473,14 +459,11 @@ fn add(op: u8, id: &str) -> CardPrepareRequest {
         },
     )
 }
-fn private(auth: &VirtualAuthenticator, card: bool, cvc: bool) -> serde_json::Value {
+fn private(auth: &VirtualAuthenticator, card: bool, _cvc: bool) -> serde_json::Value {
     let mut v =
         serde_json::json!({"credential_prf":Base64UrlBytes::from_bytes(&auth.deterministic_prf())});
     if card {
-        v["card"] = serde_json::json!({"number":"4242424242424242","expiry_month":12,"expiry_year":2034,"name":"Synthetic Test"});
-    }
-    if cvc {
-        v["cvc"] = serde_json::json!("123");
+        v["card"] = serde_json::json!({"number":"4242424242424242","expiry_month":12,"expiry_year":2034,"name":"Synthetic Test","cvc":"123"});
     }
     v
 }
@@ -555,13 +538,6 @@ fn checkout(s: &CardCeremonies, op: u8) -> (SignerPreparedCustody, HpkeRecipient
                     facts: CheckoutFacts {
                         origin: "https://merchant.example".into(),
                         payment_frame_origins: vec!["https://payments.example".into()],
-                        total_minor: 199,
-                        currency: "USD".into(),
-                        installments: 1,
-                        recurring: false,
-                        renewal_minor: None,
-                        renewal_period: None,
-                        renewal_starts_on: None,
                     },
                     recipient_key: recipient.public_key().clone(),
                     agent_description: "Digital test item".into(),
@@ -751,7 +727,7 @@ fn failure_after_consumption_records_failed() {
     );
 }
 #[test]
-fn invalid_luhn_expiry_and_cvc_enrollment_are_rejected() {
+fn invalid_luhn_expiry_and_invalid_cvc_enrollment_are_rejected() {
     for case in 0..3 {
         let s = service();
         let p = s.prepare(add(1, "card-one"), NOW).unwrap();
@@ -762,16 +738,46 @@ fn invalid_luhn_expiry_and_cvc_enrollment_are_rejected() {
                 .unwrap()
                 .decode(),
         );
-        let mut input = private(&auth, true, case == 2);
+        let mut input = private(&auth, true, false);
         if case == 0 {
             input["card"]["number"] = serde_json::json!("4242424242424241");
         }
         if case == 1 {
             input["card"]["expiry_year"] = serde_json::json!(2020);
         }
+        if case == 2 {
+            input["card"]["cvc"] = serde_json::json!("12");
+        }
         assert!(s.complete(complete(&auth, &p, input, 1), NOW + 1).is_err());
         assert!(s.list().unwrap().is_empty());
     }
+}
+
+#[test]
+fn stored_cvc_releases_at_checkout_without_retyping() {
+    let s = service();
+    let p = s.prepare(add(1, "card-one"), NOW).unwrap();
+    let auth = VirtualAuthenticator::generate_with_user_handle(
+        &p.webauthn_options
+            .registration_user_handle
+            .as_ref()
+            .unwrap()
+            .decode(),
+    );
+    let mut input = private(&auth, true, false);
+    input["card"]["cvc"] = serde_json::json!("456");
+    s.complete(complete(&auth, &p, input, 1), NOW + 1).unwrap();
+    let (p, recipient) = checkout(&s, 2);
+    // No CVC passed at checkout time: Signer releases the stored encrypted CVC.
+    let result = s
+        .complete(
+            complete(&auth, &p, private(&auth, false, false), 2),
+            NOW + 3,
+        )
+        .unwrap();
+    let released = open_release(&p, &result, recipient);
+    assert_eq!(released["number"], "4242424242424242");
+    assert_eq!(released["cvc"], "456");
 }
 #[test]
 fn restart_preserves_cards_and_replay_consumption_and_delete_keeps_container() {
@@ -1023,14 +1029,21 @@ fn checkout_cvc_length_follows_the_saved_card_brand() {
     );
     let mut input = private(&auth, true, false);
     input["card"]["number"] = serde_json::json!("378282246310005");
-    s.complete(complete(&auth, &p, input, 1), NOW + 1).unwrap();
-    let (p, _) = checkout(&s, 2);
-    let mut input = private(&auth, false, true);
+    input["card"]["cvc"] = serde_json::json!("123");
     let refused = s
-        .complete(complete(&auth, &p, input.clone(), 2), NOW + 3)
+        .complete(complete(&auth, &p, input.clone(), 1), NOW + 1)
         .unwrap_err();
     assert_eq!(refused.message, "invalid CVC");
-    let (p, _) = checkout(&s, 3);
-    input["cvc"] = serde_json::json!("1234");
-    s.complete(complete(&auth, &p, input, 3), NOW + 4).unwrap();
+    let p = s.prepare(add(2, "card-one"), NOW + 2).unwrap();
+    input["card"]["cvc"] = serde_json::json!("1234");
+    s.complete(complete(&auth, &p, input, 2), NOW + 3).unwrap();
+    let (p, recipient) = checkout(&s, 3);
+    let result = s
+        .complete(
+            complete(&auth, &p, private(&auth, false, false), 3),
+            NOW + 4,
+        )
+        .unwrap();
+    let released = open_release(&p, &result, recipient);
+    assert_eq!(released["cvc"], "1234");
 }
