@@ -266,7 +266,7 @@ fn released_schema1_state_migrates_and_preserves_wallet_access() {
     let after: u32 = connection
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(after, 2);
+    assert_eq!(after, 3);
     let generation_rows: u32 = connection
         .query_row(
             "SELECT count(*) FROM credential_authority_state",

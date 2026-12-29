@@ -59,10 +59,15 @@ pub enum AccountLifecycleState {
 pub enum DerivationProfile {
     Bip44EvmSecp256k1V1,
     Bip44SolanaSlip10Ed25519V1,
+    Bip84BitcoinSecp256k1V1,
 }
 
 impl DerivationProfile {
-    pub const ALL: [Self; 2] = [Self::Bip44EvmSecp256k1V1, Self::Bip44SolanaSlip10Ed25519V1];
+    pub const ALL: [Self; 3] = [
+        Self::Bip44EvmSecp256k1V1,
+        Self::Bip44SolanaSlip10Ed25519V1,
+        Self::Bip84BitcoinSecp256k1V1,
+    ];
 
     /// Canonical path template. `<account>` is a hardened index and `<index>`
     /// a non-hardened index; concrete allocated paths substitute these.
@@ -70,6 +75,7 @@ impl DerivationProfile {
         match self {
             Self::Bip44EvmSecp256k1V1 => "m/44'/60'/<account>'/0/<index>",
             Self::Bip44SolanaSlip10Ed25519V1 => "m/44'/501'/<account>'/0'",
+            Self::Bip84BitcoinSecp256k1V1 => "m/84'/0'/<account>'/0/0",
         }
     }
 
@@ -77,13 +83,25 @@ impl DerivationProfile {
         match self {
             Self::Bip44EvmSecp256k1V1 => 60,
             Self::Bip44SolanaSlip10Ed25519V1 => 501,
+            Self::Bip84BitcoinSecp256k1V1 => 0,
         }
     }
 
     pub const fn key_spec(self) -> KeySpec {
         match self {
-            Self::Bip44EvmSecp256k1V1 => KeySpec::Secp256k1,
+            Self::Bip44EvmSecp256k1V1 | Self::Bip84BitcoinSecp256k1V1 => KeySpec::Secp256k1,
             Self::Bip44SolanaSlip10Ed25519V1 => KeySpec::Ed25519,
+        }
+    }
+
+    pub const fn allowed_crypto_suites(self) -> &'static [CryptoSuite] {
+        match self {
+            Self::Bip44EvmSecp256k1V1 => &[
+                CryptoSuite::Secp256k1Keccak256Recoverable,
+                CryptoSuite::Secp256k1Sha256Recoverable,
+            ],
+            Self::Bip44SolanaSlip10Ed25519V1 => &[CryptoSuite::Ed25519Message],
+            Self::Bip84BitcoinSecp256k1V1 => &[CryptoSuite::Secp256k1Sha256Recoverable],
         }
     }
 }
@@ -264,6 +282,16 @@ pub fn validate_allocated_path(
             require_hardened(children[2], None)?;
             require_hardened(children[3], Some(0))?;
         }
+        DerivationProfile::Bip84BitcoinSecp256k1V1 => {
+            if children.len() != 5 {
+                return Err(invalid_path());
+            }
+            require_hardened(children[0], Some(84))?;
+            require_hardened(children[1], Some(0))?;
+            require_hardened(children[2], None)?;
+            require_plain(children[3], Some(0))?;
+            require_plain(children[4], Some(0))?;
+        }
     }
     Ok(())
 }
@@ -392,6 +420,15 @@ mod tests {
             .validate()
             .is_ok()
         );
+        assert!(
+            descriptor(
+                DerivationProfile::Bip84BitcoinSecp256k1V1,
+                KeySpec::Secp256k1,
+                "m/84'/0'/0'/0/0",
+            )
+            .validate()
+            .is_ok()
+        );
     }
 
     #[test]
@@ -460,6 +497,25 @@ mod tests {
                 "m/44'/60'/0'/0'/0'/0"
             )
             .is_err()
+        );
+        // Bitcoin BIP-84 requires purpose 84', coin 0', hardened account, plain 0/0.
+        assert!(
+            validate_allocated_path(
+                DerivationProfile::Bip84BitcoinSecp256k1V1,
+                "m/84'/0'/0'/0/1",
+            )
+            .is_err()
+        );
+        assert!(
+            validate_allocated_path(
+                DerivationProfile::Bip84BitcoinSecp256k1V1,
+                "m/84'/0'/0'/1/0",
+            )
+            .is_err()
+        );
+        assert!(
+            validate_allocated_path(DerivationProfile::Bip84BitcoinSecp256k1V1, "m/84'/0'/0/0/0",)
+                .is_err()
         );
     }
 
